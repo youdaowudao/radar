@@ -171,7 +171,7 @@ body {
 }
 @container (max-width: 520px) {
   .effort-head, .row { gap: 4px; }
-  .effort-head > div { font-size: 10px; letter-spacing: .06em; }
+  .effort-head > div { font-size: 10px; }
   .card { padding: 6px 3px 5px; border-radius: 8px; }
   .score { font-size: 15px; }
 }
@@ -256,7 +256,7 @@ body {
     var map = {};
     var extra = 0;
     ordered.forEach(function (m) {
-      if (MODEL_COLORS[m]) {
+      if (Object.prototype.hasOwnProperty.call(MODEL_COLORS, m)) {
         map[m] = MODEL_COLORS[m];
       } else {
         map[m] = EXTRA_COLORS[extra % EXTRA_COLORS.length];
