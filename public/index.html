@@ -253,7 +253,7 @@ body {
   }
 
   function colorMap(ordered) {
-    var map = {};
+    var map = Object.create(null);
     var extra = 0;
     ordered.forEach(function (m) {
       if (Object.prototype.hasOwnProperty.call(MODEL_COLORS, m)) {
