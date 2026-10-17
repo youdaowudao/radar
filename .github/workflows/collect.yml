@@ -1,0 +1,42 @@
+name: 采集智商雷达
+on:
+  schedule:
+    - cron: "37 */6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: radar-collect
+  cancel-in-progress: false
+jobs:
+  collect:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: 采集
+        run: python3 -I scripts/collect.py --data public/radar.json --summary "$RUNNER_TEMP/summary.md"
+      - name: 提交并推送
+        env:
+          OWNER_NAME: ${{ github.repository_owner }}
+          OWNER_EMAIL: ${{ vars.RADAR_GIT_EMAIL }}
+        run: |
+          if git diff --quiet -- public/radar.json; then echo "数据无变化"; exit 0; fi
+          if [ -n "$OWNER_EMAIL" ]; then
+            git config user.name  "$OWNER_NAME"
+            git config user.email "$OWNER_EMAIL"
+          else
+            echo "::warning::未设置 RADAR_GIT_EMAIL，使用 github-actions[bot] 身份提交（Vercel 免费版不会自动部署）"
+            git config user.name  "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          fi
+          git add public/radar.json
+          git commit -F "$RUNNER_TEMP/summary.md"
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main || { git rebase --abort; exit 1; }
+          done
+          exit 1
