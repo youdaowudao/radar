@@ -6,6 +6,7 @@
 import argparse
 import base64
 import datetime
+import http.client
 import json
 import os
 import re
@@ -43,6 +44,7 @@ RETRY_STATUS = frozenset([500, 502, 503, 504, *range(520, 528)])
 STATUS_NETWORK = 0
 STATUS_TIMEOUT = -1
 STATUS_CHILD = -2
+STATUS_INVALID = -3
 # 子进程只允许请求主站；回环地址仅供离线测试
 _ALLOWED_HOSTS = ("codexradar.com", "127.0.0.1")
 _TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -97,6 +99,8 @@ def _gunzip_limited(data):
         raise ValueError("解压后响应体过大")
     if not d.eof:
         raise ValueError("gzip 数据不完整")
+    if d.unused_data:
+        raise ValueError("gzip 含多余数据")
     return out
 
 
@@ -125,9 +129,13 @@ def fetch_one_child(url):
             retry_after = e.headers.get("Retry-After")
             try:
                 body = _read_limited(e)
-            except (OSError, ValueError):
+            except (OSError, ValueError, http.client.HTTPException):
                 body = b""
-    except (ValueError, zlib.error, urllib.error.URLError, OSError) as e:
+    except (ValueError, zlib.error) as e:
+        # 响应本身不合格（超限、编码不支持、gzip 损坏）：不是网络问题，父进程不重试
+        print(json.dumps({"invalid": _oneline(e)}, ensure_ascii=False))
+        return 0
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         print(json.dumps({"error": _oneline(e)}, ensure_ascii=False))
         return 0
     print(json.dumps({
@@ -160,6 +168,8 @@ def fetch_json(path, params, timeout):
         msg = json.loads(text)
         if not isinstance(msg, dict):
             raise ValueError
+        if "invalid" in msg:
+            return STATUS_INVALID, None, None
         if "error" in msg:
             return STATUS_NETWORK, None, None
         status = msg["status"]
@@ -182,7 +192,8 @@ def fetch_json(path, params, timeout):
 
 def _retry_after_seconds(value):
     if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
-        return min(int(value.strip()), 120)
+        digits = value.strip()
+        return 120 if len(digits) > 3 else min(int(digits), 120)
     return 30
 
 
@@ -235,6 +246,8 @@ class Client:
                 wait, reason = None, "响应超时"
             elif status == STATUS_CHILD:
                 return status, None, "子进程异常"
+            elif status == STATUS_INVALID:
+                return status, None, "响应无效"
             else:
                 return status, None, "HTTP %d" % status
             if retries >= len(RETRY_WAITS):
@@ -382,6 +395,14 @@ def atomic_write(path, data):
 
 # ---------------------------------------------------------------- 主流程
 
+def _say(msg):
+    # 数据文件替换之后不能再有失败步骤，输出失败也忽略
+    try:
+        print(msg)
+    except (OSError, ValueError):
+        pass
+
+
 def _same_file(a, b):
     if os.path.realpath(a) == os.path.realpath(b):
         return True
@@ -456,14 +477,14 @@ def run(data_path, summary_path=None, fetch=fetch_json, sleep=time.sleep,
     except OSError:
         same = False
     if same:
-        print("数据无变化 %d/%d" % (n_ok, len(combos)))
+        _say("数据无变化 %d/%d" % (n_ok, len(combos)))
         return 0
     try:
         atomic_write(data_path, data)
     except OSError as e:
         print("错误: 写数据文件失败（%s）" % e, file=sys.stderr)
         return 2
-    print("已写入 %s，成功 %d/%d" % (data_path, n_ok, len(combos)))
+    _say("已写入 %s，成功 %d/%d" % (data_path, n_ok, len(combos)))
     return 0
 
 

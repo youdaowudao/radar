@@ -539,14 +539,37 @@ class ChildTests(LoopbackBase):
     def test_18_oversize_bodies(self):
         big = b"x" * (collect.MAX_BODY + 1)
         self.serve(raw_response("HTTP/1.1 200 OK", [("Content-Length", len(big))], big))
-        self.assertIn("error", self.child())
+        self.assertIn("invalid", self.child())
         bomb = gzip.compress(b" " * (collect.MAX_BODY + 1))
         self.assertLess(len(bomb), collect.MAX_BODY)
         self.serve(raw_response("HTTP/1.1 200 OK", [("Content-Encoding", "gzip"), ("Content-Length", len(bomb))], bomb))
-        self.assertIn("error", self.child())
+        self.assertIn("invalid", self.child())
         self.serve(raw_response("HTTP/1.1 200 OK", [("Content-Encoding", "br"), ("Content-Length", 2)], b"{}"))
-        self.assertIn("error", self.child())
-        self.assertEqual(collect.fetch_json("/x", None, 10)[0], collect.STATUS_NETWORK)
+        self.assertIn("invalid", self.child())
+        self.assertEqual(collect.fetch_json("/x", None, 10)[0], collect.STATUS_INVALID)
+
+    def test_invalid_response_not_retried(self):
+        server = self.serve(raw_response("HTTP/1.1 200 OK", [("Content-Encoding", "br"), ("Content-Length", 2)], b"{}"))
+        c = collect.Client(collect.fetch_json, lambda s: None, time.monotonic)
+        c.start()
+        self.assertEqual(c.get("/x", None)[0], collect.STATUS_INVALID)
+        self.assertEqual(server.hits, 1)
+
+    def test_multi_member_gzip_rejected(self):
+        body = gzip.compress(b'{"a": 1}') + gzip.compress(b" ")
+        self.serve(raw_response("HTTP/1.1 200 OK", [("Content-Encoding", "gzip"), ("Content-Length", len(body))], body))
+        self.assertIn("invalid", self.child())
+
+    def test_403_with_truncated_chunked_body_keeps_status(self):
+        self.serve(raw_response("HTTP/1.1 403 Forbidden", [("Transfer-Encoding", "chunked")], b"ff\r\nabc"))
+        self.assertEqual(self.child()["status"], 403)
+
+    def test_huge_retry_after(self):
+        self.assertEqual(collect._retry_after_seconds("9" * 5000), 120)
+
+    def test_stdout_failure_after_write_is_ignored(self):
+        with mock.patch("builtins.print", side_effect=BrokenPipeError):
+            collect._say("x")
 
     def test_child_rejects_foreign_host(self):
         proc = subprocess.run([sys.executable, "-I", SCRIPT, "--fetch-one", "http://example.com/"],
