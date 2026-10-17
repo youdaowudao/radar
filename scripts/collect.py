@@ -93,15 +93,19 @@ def _read_limited(resp):
 
 
 def _gunzip_limited(data):
-    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
-    out = d.decompress(data, MAX_BODY + 1)
-    if len(out) > MAX_BODY or d.unconsumed_tail:
-        raise ValueError("解压后响应体过大")
-    if not d.eof:
-        raise ValueError("gzip 数据不完整")
-    if d.unused_data:
-        raise ValueError("gzip 含多余数据")
-    return out
+    """逐个 gzip member 解压，累计解压后大小不得超过 MAX_BODY。"""
+    out = b""
+    rest = data
+    while True:
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out += d.decompress(rest, MAX_BODY + 1 - len(out))
+        if len(out) > MAX_BODY or d.unconsumed_tail:
+            raise ValueError("解压后响应体过大")
+        if not d.eof:
+            raise ValueError("gzip 数据不完整")
+        rest = d.unused_data
+        if not rest:
+            return out
 
 
 def fetch_one_child(url):
@@ -127,10 +131,8 @@ def fetch_one_child(url):
         except urllib.error.HTTPError as e:
             status = e.code
             retry_after = e.headers.get("Retry-After")
-            try:
-                body = _read_limited(e)
-            except (OSError, ValueError, http.client.HTTPException):
-                body = b""
+            # 非 200 的正文父进程不用；不读取，避免慢速正文拖到硬超时而丢掉状态码
+            body = b""
     except (ValueError, zlib.error) as e:
         # 响应本身不合格（超限、编码不支持、gzip 损坏）：不是网络问题，父进程不重试
         print(json.dumps({"invalid": _oneline(e)}, ensure_ascii=False))
@@ -192,8 +194,8 @@ def fetch_json(path, params, timeout):
 
 def _retry_after_seconds(value):
     if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
-        digits = value.strip()
-        return 120 if len(digits) > 3 else min(int(digits), 120)
+        digits = value.strip().lstrip("0")
+        return 120 if len(digits) > 3 else min(int(digits or "0"), 120)
     return 30
 
 
@@ -399,8 +401,10 @@ def _say(msg):
     # 数据文件替换之后不能再有失败步骤，输出失败也忽略
     try:
         print(msg)
+        sys.stdout.flush()
     except (OSError, ValueError):
-        pass
+        # 缓冲区里残留的内容会在解释器退出时再次刷新失败，改接到空设备
+        sys.stdout = open(os.devnull, "w")
 
 
 def _same_file(a, b):

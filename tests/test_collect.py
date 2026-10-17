@@ -555,10 +555,22 @@ class ChildTests(LoopbackBase):
         self.assertEqual(c.get("/x", None)[0], collect.STATUS_INVALID)
         self.assertEqual(server.hits, 1)
 
-    def test_multi_member_gzip_rejected(self):
-        body = gzip.compress(b'{"a": 1}') + gzip.compress(b" ")
+    def test_multi_member_gzip(self):
+        obj = {"model": "m", "effort": "low", "score": 42}
+        text = json.dumps(obj).encode()
+        body = gzip.compress(text[:10]) + gzip.compress(text[10:])
+        self.serve(raw_response("HTTP/1.1 200 OK", [("Content-Encoding", "gzip"), ("Content-Length", len(body))], body))
+        self.assertEqual(json.loads(base64.b64decode(self.child()["body_b64"])), obj)
+        half = b" " * (collect.MAX_BODY // 2 + 1)
+        body = gzip.compress(half) + gzip.compress(half)
         self.serve(raw_response("HTTP/1.1 200 OK", [("Content-Encoding", "gzip"), ("Content-Length", len(body))], body))
         self.assertIn("invalid", self.child())
+
+    def test_403_with_slow_body_keeps_status(self):
+        self.serve(drip(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 1000\r\n\r\n", b"x"))
+        start = time.monotonic()
+        self.assertEqual(self.child()["status"], 403)
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_403_with_truncated_chunked_body_keeps_status(self):
         self.serve(raw_response("HTTP/1.1 403 Forbidden", [("Transfer-Encoding", "chunked")], b"ff\r\nabc"))
@@ -566,10 +578,18 @@ class ChildTests(LoopbackBase):
 
     def test_huge_retry_after(self):
         self.assertEqual(collect._retry_after_seconds("9" * 5000), 120)
+        self.assertEqual(collect._retry_after_seconds("0007"), 7)
+        self.assertEqual(collect._retry_after_seconds("0000"), 0)
+        self.assertEqual(collect._retry_after_seconds("000121"), 120)
 
     def test_stdout_failure_after_write_is_ignored(self):
-        with mock.patch("builtins.print", side_effect=BrokenPipeError):
-            collect._say("x")
+        saved = sys.stdout
+        try:
+            with mock.patch("builtins.print", side_effect=BrokenPipeError):
+                collect._say("x")
+            sys.stdout.close()
+        finally:
+            sys.stdout = saved
 
     def test_child_rejects_foreign_host(self):
         proc = subprocess.run([sys.executable, "-I", SCRIPT, "--fetch-one", "http://example.com/"],
@@ -612,6 +632,28 @@ class ChildTests(LoopbackBase):
         c.start()
         self.assertEqual(c.get("/x", None)[0], 302)
         self.assertEqual(server.hits, 1)
+
+
+class StdoutTests(RunBase):
+    def test_closed_stdout_pipe_keeps_exit_zero(self):
+        code = (
+            "import sys, time\n"
+            "sys.path.insert(0, %r)\n"
+            "import collect\n"
+            "def fetch(path, params, timeout):\n"
+            "    if path == collect.BINDING_PATH:\n"
+            "        return 200, {'enabled': True, 'production_read_verified': True, 'model_efforts': [{'model': 'm', 'effort': 'low'}]}, None\n"
+            "    return 200, {'model': 'm', 'effort': 'low', 'score': 42.0}, None\n"
+            "sys.exit(collect.run(%r, None, fetch=fetch, sleep=lambda s: None, now=lambda: 'T', monotonic=time.monotonic))\n"
+        ) % (os.path.join(ROOT, "scripts"), self.data)
+        r, w = os.pipe()
+        os.close(r)
+        try:
+            proc = subprocess.run([sys.executable, "-I", "-c", code], stdout=w, stderr=subprocess.PIPE, timeout=30)
+        finally:
+            os.close(w)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.scores(), {("m", "low"): 42.0})
 
 
 class CliTests(unittest.TestCase):
