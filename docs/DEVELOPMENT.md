@@ -366,12 +366,16 @@ jobs:
 
 ```
 <body>
+  <header class="intro">                       标题区（面板上方，顶部留白避开宿主叠加的按钮）
+    <h1>智商雷达</h1>
+    <p>说明 1：展示内容与六档顺序</p>
+    <p>说明 2：数据来自社区、仅供参考、每 6 小时更新、「更新于」含义</p>
+  </header>
   <main class="panel">                         面板（原站同款渐变背景、圆角边框）
-    <header class="bar">
-      <h1>智商雷达</h1>
+    <div class="bar">                          右对齐：更新时间 + 主题按钮
       <span class="updated" title="北京时间（UTC+8）">更新于 2026-10-17 17:30</span>
       <button class="theme-toggle" aria-label="切换深色/浅色主题">☀ / ☾</button>
-    </header>
+    </div>
     <div class="board" role="table">           矩阵（container-type: inline-size）
       <div class="effort-head" role="row">     空白 + LOW MEDIUM HIGH XHIGH MAX ULTRA
       <div class="row" role="row">             每个模型一行
@@ -384,6 +388,7 @@ jobs:
 ```
 
 - `<title>智商雷达</title>`，`<html lang="zh-CN">`，`<meta name="viewport" content="width=device-width, initial-scale=1">`。
+- 页面只有一个 `h1`（标题区内）。说明文字不写数据来源的名称，只说明「来自社区、有一定参考价值但存在波动、每 6 小时更新」。标题区顶部留白约 44px（手机 40px），使右上方不被宿主叠加的悬浮按钮遮挡。
 - 时间：`updated_at` 转北京时间，格式 `YYYY-MM-DD HH:mm`；为 `null` 显示 `更新于 —`。
 - 不显示任何采集失败、加载失败信息。
 
@@ -461,9 +466,9 @@ jobs:
 
 `svg{display:block;width:100%;height:6px}`；`.track{fill:var(--track)}`；`.fill{fill:var(--c)}`；`.ticks{stroke:var(--tile);stroke-width:1.5;vector-effect:non-scaling-stroke}`；无数据时去掉 `.fill`，`.track{fill:none;stroke:var(--line-strong);stroke-dasharray:3 3;vector-effect:non-scaling-stroke}`。
 
-**表头**：`font: 700 11px/1.2 ui-monospace, …; letter-spacing: .12em; text-transform: uppercase; color: var(--soft); text-align: center`。
+**表头**：`font: 700 13px/1.2 ui-monospace, …; letter-spacing: .12em; text-transform: uppercase; color: var(--soft); text-align: center`。
 
-**行头**：9×9px 圆角 2px 色块，`background: var(--c); box-shadow: 0 0 12px color-mix(in srgb, var(--c) 60%, transparent)`；名称 `13.5px / 780 / var(--ink)`。
+**行头**：9×9px 圆角 2px 色块，`background: var(--c); box-shadow: 0 0 12px color-mix(in srgb, var(--c) 60%, transparent)`；名称 `16px / 780 / var(--ink)`（容器宽度 ≤959px 时行头独占一行，改为 15px）。
 
 **浅色主题加深**（与原站一致，避免浅黄、浅灰在白底上看不清）：分数 `color: color-mix(in srgb, var(--c) 52%, #0f172a)`；进度条填充 `fill: color-mix(in srgb, var(--c) 75%, #0f172a)`；行头色块 `color-mix(in srgb, var(--c) 75%, #0f172a)` 且无发光。
 
@@ -473,7 +478,7 @@ jobs:
 
 | 容器宽度 | 布局 |
 |---|---|
-| ≥ 960px | `grid-template-columns: minmax(118px,140px) repeat(6, minmax(0,1fr))`；行头在第一列；表头首列留空；卡片为分数 + 进度条；间距 8px |
+| ≥ 960px | `grid-template-columns: minmax(150px,180px) repeat(6, minmax(0,1fr))`；行头在第一列；表头首列留空；卡片为分数 + 进度条；间距 8px |
 | 521–959px | 行头独占一行（`grid-column: 1 / -1`），下方 6 列卡片；表头 6 列（无首列空白）；分数 20px，内边距 8px 6px；间距 6px |
 | 300–520px | 同上，紧凑：分数 15px，内边距 6px 3px 5px，圆角 8px，间距 4px，表头 10px（原站手机布局） |
 | < 300px | 矩阵最小宽度 300px，外层横向滚动 |
