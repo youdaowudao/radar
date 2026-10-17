@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""采集 codexradar.com 主站「雷达分」矩阵，合并写入 JSON。仅用标准库。
+
+用法: python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
+"""
+import argparse
+import base64
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+
+BASE = "https://codexradar.com"
+BINDING_PATH = "/data/radar-bench-binding.json"
+CELL_PATH = "/api/radar-bench-score"
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+)
+HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Accept-Encoding": "gzip",
+}
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+SCORE_MAX = 150
+MAX_BODY = 1 << 20
+MIN_INTERVAL = 1.5
+REQUEST_LIMIT = 30
+ROUND_LIMIT = 600
+RETRY_WAITS = (5, 15)
+RETRY_STATUS = frozenset([500, 502, 503, 504, *range(520, 528)])
+# 子进程不可达路径的伪状态码（fetch_json 的第一个返回值）
+STATUS_NETWORK = 0
+STATUS_TIMEOUT = -1
+STATUS_CHILD = -2
+# 子进程只允许请求主站；回环地址仅供离线测试
+_ALLOWED_HOSTS = ("codexradar.com", "127.0.0.1")
+_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _reject_constant(name):
+    raise ValueError("不接受 " + name)
+
+
+def loads_strict(text):
+    return json.loads(text, parse_constant=_reject_constant)
+
+
+def valid_score(v):
+    if v is None:
+        return True
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    return 0 <= v <= SCORE_MAX
+
+
+def dump_bytes(obj):
+    return (json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def _oneline(s):
+    return re.sub(r"[\r\n]+", " ", str(s))
+
+
+# ---------------------------------------------------------------- 子进程
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _read_limited(resp):
+    data = resp.read(MAX_BODY + 1)
+    if len(data) > MAX_BODY:
+        raise ValueError("响应体过大")
+    return data
+
+
+def _gunzip_limited(data):
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = d.decompress(data, MAX_BODY + 1)
+    if len(out) > MAX_BODY or d.unconsumed_tail:
+        raise ValueError("解压后响应体过大")
+    if not d.eof:
+        raise ValueError("gzip 数据不完整")
+    return out
+
+
+def fetch_one_child(url):
+    """--fetch-one 模式：发一次请求，向 stdout 打印一行 JSON。"""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or parts.hostname not in _ALLOWED_HOSTS:
+        print(json.dumps({"error": "地址不允许"}))
+        return 0
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(url, headers=HEADERS)
+    try:
+        try:
+            with opener.open(req, timeout=10) as resp:
+                status = resp.status
+                retry_after = resp.headers.get("Retry-After")
+                body = _read_limited(resp)
+                encoding = (resp.headers.get("Content-Encoding") or "identity").strip().lower()
+            if status == 200:
+                if encoding == "gzip":
+                    body = _gunzip_limited(body)
+                elif encoding != "identity":
+                    raise ValueError("不支持的编码 " + encoding)
+        except urllib.error.HTTPError as e:
+            status = e.code
+            retry_after = e.headers.get("Retry-After")
+            try:
+                body = _read_limited(e)
+            except (OSError, ValueError):
+                body = b""
+    except (ValueError, zlib.error, urllib.error.URLError, OSError) as e:
+        print(json.dumps({"error": _oneline(e)}, ensure_ascii=False))
+        return 0
+    print(json.dumps({
+        "status": status,
+        "retry_after": retry_after,
+        "body_b64": base64.b64encode(body).decode("ascii"),
+    }))
+    return 0
+
+
+# ---------------------------------------------------------------- 请求
+
+def fetch_json(path, params, timeout):
+    """父进程：起子进程发请求。返回 (状态码, JSON 对象或 None, Retry-After 原文或 None)。
+
+    网络错误、超时、子进程异常分别用 STATUS_NETWORK / STATUS_TIMEOUT / STATUS_CHILD 表示。
+    """
+    url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    cmd = [sys.executable, "-I", os.path.abspath(__file__), "--fetch-one", url]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return STATUS_TIMEOUT, None, None
+    except OSError:
+        return STATUS_CHILD, None, None
+    try:
+        text = proc.stdout.decode("utf-8").strip()
+        if proc.returncode != 0 or not text or "\n" in text:
+            raise ValueError
+        msg = json.loads(text)
+        if not isinstance(msg, dict):
+            raise ValueError
+        if "error" in msg:
+            return STATUS_NETWORK, None, None
+        status = msg["status"]
+        if isinstance(status, bool) or not isinstance(status, int):
+            raise ValueError
+        retry_after = msg.get("retry_after")
+        if retry_after is not None and not isinstance(retry_after, str):
+            raise ValueError
+        if status != 200:
+            return status, None, retry_after
+        raw = base64.b64decode(msg["body_b64"], validate=True)
+    except (ValueError, KeyError, TypeError):
+        return STATUS_CHILD, None, None
+    try:
+        obj = loads_strict(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return 200, None, None
+    return 200, (obj if isinstance(obj, dict) else None), None
+
+
+def _retry_after_seconds(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        return min(int(value.strip()), 120)
+    return 30
+
+
+class Client:
+    """带节奏、重试、整轮时限的请求器。"""
+
+    def __init__(self, fetch, sleep, monotonic):
+        self.fetch = fetch
+        self.sleep = sleep
+        self.monotonic = monotonic
+        self.deadline = None
+        self.last_end = None
+        self.denied = False
+
+    def start(self):
+        self.deadline = self.monotonic() + ROUND_LIMIT
+
+    def remaining(self):
+        return self.deadline - self.monotonic()
+
+    def _wait(self, seconds):
+        self.sleep(max(0, min(seconds, self.remaining())))
+
+    def get(self, path, params):
+        """返回 (状态码, JSON 对象或 None, 失败原因或 None)；状态码 200 才算拿到响应。"""
+        retries = 0
+        while True:
+            if self.remaining() < 1:
+                return None, None, "整轮超时"
+            if self.last_end is not None:
+                gap = MIN_INTERVAL - (self.monotonic() - self.last_end)
+                if gap > 0:
+                    self._wait(gap)
+                    if self.remaining() < 1:
+                        return None, None, "整轮超时"
+            status, obj, retry_after = self.fetch(path, params, min(REQUEST_LIMIT, self.remaining()))
+            self.last_end = self.monotonic()
+            if status == 200:
+                return 200, obj, None
+            if status in (401, 403):
+                self.denied = True
+                return status, None, "HTTP %d" % status
+            if status == 429:
+                wait, reason = _retry_after_seconds(retry_after), "HTTP 429"
+            elif status in RETRY_STATUS:
+                wait, reason = None, "HTTP %d" % status
+            elif status == STATUS_NETWORK:
+                wait, reason = None, "网络错误"
+            elif status == STATUS_TIMEOUT:
+                wait, reason = None, "响应超时"
+            elif status == STATUS_CHILD:
+                return status, None, "子进程异常"
+            else:
+                return status, None, "HTTP %d" % status
+            if retries >= len(RETRY_WAITS):
+                return status, None, reason
+            self._wait(RETRY_WAITS[retries] if wait is None else wait)
+            retries += 1
+
+
+# ---------------------------------------------------------------- 解析与校验
+
+def load_old(path):
+    """5.3「旧文件读取」。返回 {"updated_at": str|None, "scores": {(model, effort): score}}。"""
+    empty = {"updated_at": None, "scores": {}}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            obj = loads_strict(f.read())
+    except FileNotFoundError:
+        print("警告: 旧数据文件不存在，视为无旧数据", file=sys.stderr)
+        return empty
+    except (OSError, ValueError, RecursionError):
+        print("警告: 旧数据文件无法读取或不是合法 JSON，视为无旧数据", file=sys.stderr)
+        return empty
+    if not isinstance(obj, dict) or not isinstance(obj.get("scores"), list):
+        print("警告: 旧数据文件结构不符，视为无旧数据", file=sys.stderr)
+        return empty
+    scores = {}
+    for item in obj["scores"]:
+        if not isinstance(item, dict):
+            continue
+        model, effort = item.get("model"), item.get("effort")
+        if not isinstance(model, str) or not model or effort not in EFFORTS:
+            continue
+        if "score" not in item or not valid_score(item["score"]):
+            continue
+        scores.setdefault((model, effort), item["score"])
+    updated_at = obj.get("updated_at")
+    ok = isinstance(updated_at, str) and _TIME_RE.match(updated_at)
+    if ok:
+        try:
+            datetime.datetime.strptime(updated_at, "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            ok = False
+    return {"updated_at": updated_at if ok else None, "scores": scores}
+
+
+def parse_binding(obj):
+    """校验并返回 [(model, effort)]；不合格抛 ValueError。"""
+    if not isinstance(obj, dict):
+        raise ValueError("binding 不是对象")
+    if obj.get("enabled") is not True or obj.get("production_read_verified") is not True:
+        raise ValueError("binding 的 enabled / production_read_verified 不为 true")
+    items = obj.get("model_efforts")
+    if not isinstance(items, list) or not items:
+        raise ValueError("model_efforts 不是非空数组")
+    combos = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("model_efforts 元素不是对象")
+        model, effort = item.get("model"), item.get("effort")
+        if not isinstance(model, str) or not model or not isinstance(effort, str) or not effort:
+            raise ValueError("model_efforts 元素缺少 model 或 effort")
+        if effort not in EFFORTS:
+            print("警告: 丢弃六档以外的组合 %s/%s" % (_oneline(model), _oneline(effort)), file=sys.stderr)
+            continue
+        if (model, effort) in seen:
+            continue
+        seen.add((model, effort))
+        combos.append((model, effort))
+    if not combos:
+        raise ValueError("清单为空")
+    return combos
+
+
+def validate_cell(obj, model, effort):
+    """5.4。返回 (是否成功, score, 失败原因)。"""
+    if not isinstance(obj, dict):
+        return False, None, "响应不是 JSON 对象"
+    if obj.get("model") != model or obj.get("effort") != effort:
+        return False, None, "model/effort 回显不一致"
+    if "score" not in obj or not valid_score(obj["score"]):
+        return False, None, "score 无效"
+    return True, obj["score"], ""
+
+
+def is_empty_round(old, combos, results):
+    """5.7：全部成功且全为 null，而旧文件有数字分数。"""
+    if not all(results[c][0] and results[c][1] is None for c in combos):
+        return False
+    return any(v is not None for v in old["scores"].values())
+
+
+def merge(old, combos, results, now_iso):
+    """5.6。返回可直接序列化的新数据对象。"""
+    scores = []
+    for combo in combos:
+        ok, score, _ = results[combo]
+        if not ok:
+            score = old["scores"].get(combo)
+        scores.append({"model": combo[0], "effort": combo[1], "score": score})
+    all_ok = all(results[c][0] for c in combos)
+    return {"updated_at": now_iso if all_ok else old["updated_at"], "scores": scores}
+
+
+def build_summary(old, combos, results, new):
+    kept, blank = [], []
+    for combo in combos:
+        ok, _, reason = results[combo]
+        if ok:
+            continue
+        label = _oneline("%s/%s（%s）" % (combo[0], combo[1], reason))
+        (kept if combo in old["scores"] else blank).append(label)
+    total = len(combos)
+    n_ok = sum(1 for c in combos if results[c][0])
+    lines = ["本轮读取成功 %d/%d 格。" % (n_ok, total)]
+    if kept:
+        lines.append("沿用旧值 %d 格：%s。" % (len(kept), "、".join(kept)))
+    if blank:
+        lines.append("首次失败留空 %d 格：%s。" % (len(blank), "、".join(blank)))
+    if new["updated_at"] != old["updated_at"]:
+        lines.append("updated_at 已更新为 %s。" % new["updated_at"])
+    else:
+        lines.append("updated_at 未更新，仍为 %s。" % (old["updated_at"] or "空"))
+    body = "\n".join("%d. %s" % (i, s) for i, s in enumerate(lines, 1))
+    return "数据: 更新智商雷达分数\n\n" + body + "\n"
+
+
+def atomic_write(path, data):
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".radar-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+# ---------------------------------------------------------------- 主流程
+
+def _same_file(a, b):
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
+    try:
+        return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def run(data_path, summary_path=None, fetch=fetch_json, sleep=time.sleep,
+        now=utc_now, monotonic=time.monotonic):
+    if summary_path and _same_file(summary_path, data_path):
+        print("错误: --summary 与 --data 指向同一文件", file=sys.stderr)
+        return 2
+    old = load_old(data_path)
+
+    client = Client(fetch, sleep, monotonic)
+    client.start()
+    status, obj, reason = client.get(BINDING_PATH, None)
+    if status != 200:
+        print("错误: 读取 binding 失败（%s）" % reason, file=sys.stderr)
+        return 1
+    try:
+        combos = parse_binding(obj)
+    except ValueError as e:
+        print("错误: binding 不合格（%s）" % e, file=sys.stderr)
+        return 1
+
+    results = {}
+    for model, effort in combos:
+        combo = (model, effort)
+        if client.denied:
+            results[combo] = (False, None, "访问被拒，未请求")
+            continue
+        params = {"model": model, "effort": effort, "view": "summary",
+                  "selection": "user-selected-v1"}
+        status, obj, reason = client.get(CELL_PATH, params)
+        if status == 200:
+            ok, score, reason = validate_cell(obj, model, effort)
+            results[combo] = (ok, score, reason)
+        else:
+            results[combo] = (False, None, reason)
+
+    in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
+    for combo in combos:
+        ok, _, reason = results[combo]
+        if not ok:
+            msg = "%s/%s 读取失败：%s" % (combo[0], combo[1], reason)
+            print(("::warning::" if in_actions else "警告: ") + _oneline(msg), file=sys.stderr)
+
+    n_ok = sum(1 for c in combos if results[c][0])
+    if n_ok == 0:
+        print("错误: 没有任何格子读取成功，文件未改动", file=sys.stderr)
+        return 1
+    if is_empty_round(old, combos, results):
+        print("错误: 全部格子返回空分数而旧数据有分数，疑似主站异常，文件未改动", file=sys.stderr)
+        return 1
+
+    new = merge(old, combos, results, now())
+    if summary_path:
+        try:
+            with open(summary_path, "w", encoding="utf-8") as f:
+                f.write(build_summary(old, combos, results, new))
+        except OSError as e:
+            print("错误: 写摘要失败（%s）" % e, file=sys.stderr)
+            return 2
+
+    data = dump_bytes(new)
+    try:
+        with open(data_path, "rb") as f:
+            same = f.read() == data
+    except OSError:
+        same = False
+    if same:
+        print("数据无变化 %d/%d" % (n_ok, len(combos)))
+        return 0
+    try:
+        atomic_write(data_path, data)
+    except OSError as e:
+        print("错误: 写数据文件失败（%s）" % e, file=sys.stderr)
+        return 2
+    print("已写入 %s，成功 %d/%d" % (data_path, n_ok, len(combos)))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="采集智商雷达分数")
+    parser.add_argument("--data", help="读取旧数据并写回新数据的路径")
+    parser.add_argument("--summary", help="写出本轮摘要（同时作为提交信息）")
+    parser.add_argument("--fetch-one", metavar="URL", help="内部用途，勿手动使用")
+    args = parser.parse_args(argv)
+    if args.fetch_one:
+        return fetch_one_child(args.fetch_one)
+    if not args.data:
+        parser.error("需要 --data")
+    return run(args.data, args.summary)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
