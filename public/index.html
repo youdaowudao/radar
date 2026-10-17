@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>智商雷达</title>
+<link rel="icon" href="data:,">
+<script>
+(function () {
+  var theme = "dark";
+  try { if (localStorage.getItem("radar-theme") === "light") theme = "light"; } catch (e) {}
+  var root = document.documentElement;
+  root.setAttribute("data-theme", theme);
+  root.style.colorScheme = theme;
+})();
+</script>
+<style>
+:root {
+  --bg: #0d1420;
+  --ink: #e8f1fb;
+  --muted: #9fb0c4;
+  --soft: #73879c;
+  --line: rgba(140, 180, 225, .16);
+  --line-strong: rgba(140, 190, 235, .3);
+  --tile: rgba(12, 22, 38, .78);
+  --track: rgba(140, 180, 225, .16);
+  --panel-border: #42596f;
+  --panel-bg: radial-gradient(ellipse at 0 0, rgba(94, 242, 207, .09), transparent 44%), linear-gradient(140deg, #14243a, #0b1624 70%);
+  --panel-shadow: 0 16px 42px rgba(0, 0, 0, .18);
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: #edf4ff;
+  --ink: #13283a;
+  --muted: #4b6072;
+  --soft: #5f7486;
+  --line: #d3e0e9;
+  --line-strong: #b9cbd8;
+  --tile: #ffffff;
+  --track: #e2eaf0;
+  --panel-border: #c3d4df;
+  --panel-bg: radial-gradient(ellipse at 0 0, rgba(11, 122, 100, .07), transparent 44%), linear-gradient(140deg, #fbfdfe, #eef4f8 70%);
+  --panel-shadow: 0 14px 34px rgba(40, 72, 122, .10);
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.panel {
+  padding: 22px 24px;
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  background: var(--panel-bg);
+  box-shadow: var(--panel-shadow);
+}
+@media (max-width: 600px) {
+  .panel { padding: 16px 14px; border-radius: 14px; }
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 16px;
+}
+.bar h1 { margin: 0; font-size: 20px; font-weight: 800; color: var(--ink); }
+.updated { margin-left: auto; font: 12.5px/1.2 var(--mono); color: var(--muted); }
+.theme-toggle {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--tile);
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.theme-toggle:hover { border-color: var(--soft); }
+
+.scroll { overflow-x: auto; }
+.board { min-width: 300px; container-type: inline-size; }
+
+.effort-head, .row {
+  display: grid;
+  grid-template-columns: minmax(118px, 140px) repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+}
+.effort-head { margin-bottom: 8px; }
+.effort-head > div {
+  font: 700 11px/1.2 var(--mono);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--soft);
+  text-align: center;
+}
+.row { margin-bottom: 8px; }
+
+.row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 780;
+  color: var(--ink);
+}
+.row-head span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swatch {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--c);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--c) 60%, transparent);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px 11px;
+  border: 1px solid color-mix(in srgb, var(--c) 26%, var(--line));
+  border-radius: 12px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 9%, transparent), transparent 70%), var(--tile);
+  box-shadow: inset 0 2px 0 color-mix(in srgb, var(--c) 80%, transparent);
+}
+.card:hover { border-color: color-mix(in srgb, var(--c) 70%, var(--line)); }
+.score {
+  font: 850 clamp(24px, 2.1vw, 30px)/1.05 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: -.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--c);
+}
+.card svg { display: block; width: 100%; height: 6px; }
+.track { fill: var(--track); }
+.fill { fill: var(--c); }
+.ticks { stroke: var(--tile); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.is-missing .track {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+:root[data-theme="light"] .score { color: color-mix(in srgb, var(--c) 52%, #0f172a); }
+:root[data-theme="light"] .fill { fill: color-mix(in srgb, var(--c) 75%, #0f172a); }
+:root[data-theme="light"] .swatch { background: color-mix(in srgb, var(--c) 75%, #0f172a); box-shadow: none; }
+
+@container (max-width: 959px) {
+  .effort-head, .row { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+  .effort-head > :first-child { display: none; }
+  .row-head { grid-column: 1 / -1; }
+  .row { margin-bottom: 10px; }
+  .card { padding: 8px 6px; }
+  .score { font-size: 20px; }
+}
+@container (max-width: 520px) {
+  .effort-head, .row { gap: 4px; }
+  .effort-head > div { font-size: 10px; letter-spacing: .06em; }
+  .card { padding: 6px 3px 5px; border-radius: 8px; }
+  .score { font-size: 15px; }
+}
+</style>
+</head>
+<body>
+<main class="panel">
+  <header class="bar">
+    <h1>智商雷达</h1>
+    <span class="updated" id="updated" title="北京时间（UTC+8）">更新于 —</span>
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换深色/浅色主题"></button>
+  </header>
+  <div class="scroll">
+    <div class="board" id="board" role="table"></div>
+  </div>
+</main>
+<script>
+(function () {
+  "use strict";
+
+  var EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+  var MODEL_ORDER = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol", "gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.5"];
+  var MODEL_COLORS = {
+    "gpt-6-astra": "#f97316",
+    "gpt-6.1-sol": "#fde047",
+    "gpt-6-sol": "#facc15",
+    "gpt-5.6-sol": "#eab308",
+    "gpt-6-luna": "#a5b4fc",
+    "gpt-5.6-luna": "#c7d2e0",
+    "gpt-5.6-terra": "#60a5fa",
+    "gpt-5.5": "#00e5ff"
+  };
+  var EXTRA_COLORS = ["#f472b6", "#34d399", "#c084fc", "#fb7185", "#2dd4bf", "#a3e635"];
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  var REFRESH_MS = 30 * 60 * 1000;
+
+  var board = document.getElementById("board");
+  var updatedEl = document.getElementById("updated");
+  var toggle = document.getElementById("theme-toggle");
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function svgEl(tag, attrs) {
+    var e = document.createElementNS(SVG_NS, tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  // ---- 数据校验 ----
+  function parseData(obj) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj) || !Array.isArray(obj.scores)) return null;
+    var cells = new Map();
+    var models = [];
+    obj.scores.forEach(function (s) {
+      if (!s || typeof s !== "object") return;
+      if (typeof s.model !== "string" || !s.model) return;
+      if (EFFORTS.indexOf(s.effort) < 0) return;
+      var score = s.score;
+      if (score !== null && !(typeof score === "number" && isFinite(score) && score >= 0 && score <= 150)) return;
+      var key = s.model + "\n" + s.effort;
+      if (cells.has(key)) return;
+      cells.set(key, score);
+      if (models.indexOf(s.model) < 0) models.push(s.model);
+    });
+    var updated = null;
+    if (typeof obj.updated_at === "string" && !isNaN(Date.parse(obj.updated_at))) updated = obj.updated_at;
+    return { cells: cells, models: models, updated: updated };
+  }
+
+  function orderModels(models) {
+    var known = MODEL_ORDER.filter(function (m) { return models.indexOf(m) >= 0; });
+    var unknown = models.filter(function (m) { return MODEL_ORDER.indexOf(m) < 0; });
+    return known.concat(unknown);
+  }
+
+  function colorMap(ordered) {
+    var map = {};
+    var extra = 0;
+    ordered.forEach(function (m) {
+      if (MODEL_COLORS[m]) {
+        map[m] = MODEL_COLORS[m];
+      } else {
+        map[m] = EXTRA_COLORS[extra % EXTRA_COLORS.length];
+        extra++;
+      }
+    });
+    return map;
+  }
+
+  // ---- 渲染 ----
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+
+  function formatUpdated(iso) {
+    if (!iso) return "更新于 —";
+    var d = new Date(Date.parse(iso) + 8 * 3600 * 1000);
+    return "更新于 " + d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) +
+      " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+  }
+
+  function bar(score) {
+    var svg = svgEl("svg", { viewBox: "0 0 150 6", preserveAspectRatio: "none", "aria-hidden": "true" });
+    svg.appendChild(svgEl("rect", { "class": "track", width: "150", height: "6", rx: "3" }));
+    if (score !== null) {
+      svg.appendChild(svgEl("rect", { "class": "fill", width: String(Math.min(Math.max(score, 0), 150)), height: "6", rx: "3" }));
+    }
+    svg.appendChild(svgEl("path", { "class": "ticks", d: "M50 0V6M100 0V6" }));
+    return svg;
+  }
+
+  function card(model, effort, score, color) {
+    var c = el("div", "card" + (score === null ? " is-missing" : ""));
+    c.setAttribute("role", "cell");
+    c.setAttribute("aria-label", model + " " + effort + " " + (score === null ? "暂无数据" : score.toFixed(1)));
+    c.style.setProperty("--c", color);
+    c.appendChild(el("div", "score", score === null ? "—" : score.toFixed(1)));
+    c.appendChild(bar(score));
+    return c;
+  }
+
+  function render(data) {
+    updatedEl.textContent = formatUpdated(data.updated);
+    var frag = document.createDocumentFragment();
+    var head = el("div", "effort-head");
+    head.setAttribute("role", "row");
+    var spacer = el("div");
+    spacer.setAttribute("role", "columnheader");
+    head.appendChild(spacer);
+    EFFORTS.forEach(function (e) {
+      var h = el("div", null, e.toUpperCase());
+      h.setAttribute("role", "columnheader");
+      head.appendChild(h);
+    });
+    frag.appendChild(head);
+
+    var ordered = orderModels(data.models);
+    var colors = colorMap(ordered);
+    ordered.forEach(function (model) {
+      var row = el("div", "row");
+      row.setAttribute("role", "row");
+      var rh = el("div", "row-head");
+      rh.setAttribute("role", "rowheader");
+      rh.style.setProperty("--c", colors[model]);
+      rh.appendChild(el("span", "swatch"));
+      rh.appendChild(el("span", null, model));
+      row.appendChild(rh);
+      EFFORTS.forEach(function (effort) {
+        var key = model + "\n" + effort;
+        if (data.cells.has(key)) {
+          row.appendChild(card(model, effort, data.cells.get(key), colors[model]));
+        } else {
+          row.appendChild(el("div", "slot"));
+        }
+      });
+      frag.appendChild(row);
+    });
+    board.replaceChildren(frag);
+  }
+
+  // ---- 加载 ----
+  var rendered = false;
+
+  function load() {
+    return fetch("radar.json", { cache: "no-cache" })
+      .then(function (r) {
+        if (!r.ok) throw new Error("http");
+        return r.json();
+      })
+      .then(function (obj) {
+        var data = parseData(obj);
+        if (!data) throw new Error("shape");
+        render(data);
+        rendered = true;
+      })
+      .catch(function () {
+        if (!rendered) {
+          render({ cells: new Map(), models: [], updated: null });
+          rendered = true;
+        }
+      });
+  }
+
+  setInterval(function () {
+    if (!document.hidden) load();
+  }, REFRESH_MS);
+
+  // ---- 主题 ----
+  function syncToggle() {
+    toggle.textContent = document.documentElement.getAttribute("data-theme") === "light" ? "☾" : "☀";
+  }
+  toggle.addEventListener("click", function () {
+    var next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", next);
+    document.documentElement.style.colorScheme = next;
+    try { localStorage.setItem("radar-theme", next); } catch (e) {}
+    syncToggle();
+  });
+  syncToggle();
+
+  load();
+})();
+</script>
+</body>
+</html>
