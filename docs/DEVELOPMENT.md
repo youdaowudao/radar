@@ -81,6 +81,7 @@ tests/
   test_collect.py       采集器离线单测（unittest）
   test_check_round.py   轮次与核验离线单测（unittest）
   test_watchdog.mjs     Worker 离线单测（Node.js 内置测试）
+  test_watchdog_workerd.mjs 真实 Workers fetch 的请求兼容性与补跑回归
   fixtures/             单测与本地预览用的样例 JSON
 .github/workflows/
   collect.yml           定时采集

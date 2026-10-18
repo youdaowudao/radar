@@ -47,7 +47,7 @@ export async function checkRound(controller, env, options = {}) {
     throw new Error("缺少 Worker Secret：RADAR_GITHUB_TOKEN");
   }
   const fetcher = options.fetch ?? globalThis.fetch;
-  const logger = options.log ?? ((message) => console.log(JSON.stringify(message)));
+  const logger = options.log ?? ((message) => console.log(message));
   const log = (action, extra = {}) => logger({
     round_start: round.round_start, check: round.check, action,
     scheduled_time: new Date(controller.scheduledTime).toISOString(),
@@ -66,12 +66,17 @@ export async function checkRound(controller, env, options = {}) {
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
         cache: "no-store",
-        redirect: "error",
+        // Workers 不支持 redirect: "error"；manual 返回 3xx 后由调用方按失败处理。
+        redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       });
-    } catch {
-      // 不输出原始请求、异常或响应正文，避免凭据进入日志。
-      throw new Error("GitHub " + method + " 请求失败或超时");
+    } catch (error) {
+      // 只保留白名单异常类别，不输出原始异常、请求或响应正文。
+      const type = ["TypeError", "TimeoutError", "AbortError"].includes(error?.name) ? error.name : "Error";
+      log("request-failed", { method, error_type: type });
+      const reason = type === "TimeoutError" || type === "AbortError" ? "请求超时" :
+        type === "TypeError" ? "请求参数或网络错误" : "网络请求失败";
+      throw new Error("GitHub " + method + " " + reason + "（" + type + "）");
     }
   };
 

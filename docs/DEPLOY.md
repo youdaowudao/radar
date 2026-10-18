@@ -177,12 +177,14 @@ npx wrangler secret put RADAR_GITHUB_TOKEN --config worker/wrangler.jsonc
 ### 8.5 验收与排查
 
 - Worker 日志为结构化记录：`round_start` 是原 UTC 计划点，`check` 为 1 或 2，`scheduled_time` 是事件原始时间，`checked_at` 是检查开始时间；`action: skip` 表示本轮已完整成功，`action: dispatch` 表示已补触发。第一次补跑成功后，第二次应为 `skip`。
-- `read-unavailable` 表示 JSON 无法核实，Worker 仍交给 Actions 再次检查；应核对 PAT 的 Contents 读取权限。`dispatch-failed` 或 Cron 失败表示补触发未确认成功，应检查 Token 到期时间、仓库选择、Actions 读写权限及 GitHub 可用性。
-- GitHub Actions 中，外部补跑的运行名称会包含原 UTC 计划点。任务开始后若本轮已完成，只执行检查并跳过采集；部分成功则先推送有效数据，再在完整更新核验步骤显示失败。
+- `read-unavailable` 表示 JSON 无法核实，Worker 仍交给 Actions 再次检查。HTTP 401/403/404 应核对 Token、仓库选择及 Contents 权限；`request-failed` 带 `method`、`error_type`，区分参数/网络错误（`TypeError`）与超时（`TimeoutError`/`AbortError`），不记录原始异常或凭据。`dispatch-failed` 带 HTTP 状态，表示 GitHub 已响应但未接受补跑。
+- Worker 的请求必须使用 `redirect: "manual"`，任何 3xx 均按失败处理，不跟随到其他地址。Cloudflare 不支持 `redirect: "error"`，它会在发送请求前直接抛出 `TypeError`；Node.js 单测使用的 fetch 替身发现不了该运行时差异。官方依据：[Workers Request 重定向参数](https://developers.cloudflare.com/workers/runtime-apis/request/#parameters)。
+- GitHub Actions 中，外部补跑的运行名称会包含原 UTC 计划点。任务开始后若本轮已完成，只执行检查并跳过采集；部分成功则先推送有效数据，再在完整更新核验步骤显示失败。**绿色成功也可能是正常跳过**，应展开任务检查「采集」「提交并推送」两步是否执行；例如新加坡 19:38 启动时按最近的 14:37 计划点检查，已有 15:44 的完整数据就会跳过，不能据此判断 20:37 这轮已完成。
 - 在仓库 **Actions → 采集智商雷达 → Run workflow** 中手动测试时选择 `main`。`round_start` 留空表示当前最近计划点；也可填有效 UTC 计划点，例如 `2026-10-18T00:37:00Z`。已完整更新时跳过是正常结果，不需要改坏数据来测试。
 - 这里核验的是采集入库。若 GitHub JSON 已新而线上仍旧，检查现有 Pages 自动部署；不要增加采集频率来解决部署问题。
 - 正常最多 4 次采集/天；每轮两次补跑，最坏最多 12 次采集/天。以每次都产生部署计算，31 天最多 372 次，另需加上日常代码部署。Pages Free 的 500 次/月额度见第 5 节。
 - 本地离线测试：`python3 -m unittest discover -s tests -p 'test_*.py'`、`node --test tests/test_watchdog.mjs`（Node.js 22+）。测试不使用真实 Token、不请求源站、不发送真实补触发。
+- Worker 网络选项变更还需运行真实 workerd 测试：`MINIFLARE_MODULE=./research/worker-validation/node_modules/miniflare/dist/src/index.js node --test tests/test_watchdog_workerd.mjs`。路径指向本地已有 Wrangler 附带的 Miniflare；也可在本地安装 Miniflare 后省略该环境变量。此测试运行生产请求代码和真实 Workers fetch，只拦截出网后的上游响应，覆盖旧配置复现、旧数据补跑、新数据跳过与拒绝重定向；使用占位凭据，临时文件仅写入 `research/`。这证明运行时兼容性，不替代生产 Worker 的 Secret、权限与定时触发验收。
 
 这是两次固定兜底，不是高频轮询。Worker 或 GitHub 服务持续故障、两次补跑均失败时仍可能没有完整更新；失败会留下明确记录，不额外启动第三次检查。
 

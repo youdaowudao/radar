@@ -19,6 +19,8 @@ function harness(response, postStatus = 204) {
       now: NOW,
       log: (message) => logs.push(message),
       fetch: async (url, init) => {
+        // Node 支持 error，Workers 只支持 follow/manual；不能靠 Node 构造器发现这个差异。
+        assert.equal(init.redirect, "manual");
         calls.push({ url, ...init });
         if (init.method === "POST") return new Response(null, { status: postStatus });
         if (response instanceof Error) throw response;
@@ -152,7 +154,7 @@ test("不把未知读取结果当成功，403、丢文件、坏 JSON 或网络�
     new Response("invalid json"), new Error("request details must not be logged")]) {
     const h = harness(response);
     assert.equal((await checkRound(event(), ENV, h.options)).action, "dispatch");
-    assert.equal(h.logs[0].action, "read-unavailable");
+    assert.ok(h.logs.some(log => log.action === "read-unavailable"));
     assert.equal(JSON.stringify(h.logs).includes("request details"), false);
   }
 });
@@ -171,18 +173,40 @@ test("补触发被拒后明确失败，不自动连续派发", async () => {
   assert.equal(h.logs.at(-1).action, "dispatch-failed");
 });
 
-test("补触发超时不泄露原始异常内容", async () => {
-  const h = harness(data(null));
-  const fetcher = h.options.fetch;
-  h.options.fetch = (url, init) => {
-    if (init.method === "POST") throw new Error(ENV.RADAR_GITHUB_TOKEN);
-    return fetcher(url, init);
-  };
-  await assert.rejects(checkRound(event(), ENV, h.options), (error) => {
-    assert.match(error.message, /POST 请求失败或超时/);
-    assert.equal(error.message.includes(ENV.RADAR_GITHUB_TOKEN), false);
-    return true;
-  });
+test("请求异常区分超时、TypeError 与普通失败，且不泄露异常内容或自定义名称", async () => {
+  for (const [name, expected] of [["TimeoutError", "请求超时"], ["AbortError", "请求超时"],
+    ["TypeError", "请求参数或网络错误"], [ENV.RADAR_GITHUB_TOKEN, "网络请求失败"]]) {
+    const h = harness(data(null));
+    const fetcher = h.options.fetch;
+    h.options.fetch = (url, init) => {
+      if (init.method === "POST") {
+        const error = new Error(ENV.RADAR_GITHUB_TOKEN);
+        error.name = name;
+        throw error;
+      }
+      return fetcher(url, init);
+    };
+    await assert.rejects(checkRound(event(), ENV, h.options), (error) => {
+      assert.ok(error.message.includes("POST " + expected));
+      assert.equal(error.message.includes(ENV.RADAR_GITHUB_TOKEN), false);
+      return true;
+    });
+    assert.deepEqual(h.logs.at(-1), {
+      round_start: "2026-10-18T00:37:00Z", check: 1, action: "request-failed",
+      scheduled_time: "2026-10-18T00:57:00.000Z", checked_at: "2026-10-18T01:17:00.000Z",
+      method: "POST", error_type: name === ENV.RADAR_GITHUB_TOKEN ? "Error" : name,
+    });
+    assert.equal(JSON.stringify(h.logs).includes(ENV.RADAR_GITHUB_TOKEN), false);
+  }
+});
+
+test("GET 和 POST 的重定向不跟随，也不误判为已更新或补跑成功", async () => {
+  const get = harness(new Response(null, { status: 302, headers: { Location: "https://example.invalid/" } }));
+  assert.equal((await checkRound(event(), ENV, get.options)).action, "dispatch");
+  assert.equal(get.logs[0].status, 302);
+  const post = harness(data(null), 307);
+  await assert.rejects(checkRound(event(), ENV, post.options), /HTTP 307/);
+  assert.equal(post.calls.length, 2);
 });
 
 test("缺少凭据或未来事件在发请求前失败", async () => {
