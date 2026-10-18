@@ -1,10 +1,10 @@
 {
-  "updated_at": "2026-10-18T07:44:35Z",
+  "updated_at": "2026-10-18T14:55:09Z",
   "scores": [
     {
       "model": "gpt-6.1-sol",
       "effort": "low",
-      "score": 77.84846971832992
+      "score": 77.45784471832991
     },
     {
       "model": "gpt-6.1-sol",
@@ -24,7 +24,7 @@
     {
       "model": "gpt-6.1-sol",
       "effort": "max",
-      "score": 100.17478540377246
+      "score": 99.97947290377247
     },
     {
       "model": "gpt-6.1-sol",
@@ -139,7 +139,7 @@
     {
       "model": "gpt-5.6-sol",
       "effort": "max",
-      "score": 69.16697599667671
+      "score": 69.34925799678057
     },
     {
       "model": "gpt-5.6-sol",
@@ -149,7 +149,7 @@
     {
       "model": "gpt-5.6-luna",
       "effort": "low",
-      "score": 22.127943772680613
+      "score": 21.190443772680613
     },
     {
       "model": "gpt-5.6-luna",
@@ -164,12 +164,12 @@
     {
       "model": "gpt-5.6-luna",
       "effort": "xhigh",
-      "score": 53.16283584140727
+      "score": 52.33216653138528
     },
     {
       "model": "gpt-5.6-luna",
       "effort": "max",
-      "score": 52.65407660880038
+      "score": 52.612606661787865
     }
   ]
 }
