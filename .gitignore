@@ -1,2 +1,5 @@
 research/
 __pycache__/
+.wrangler/
+.dev.vars
+.dev.vars.*

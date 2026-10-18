@@ -1,8 +1,8 @@
 # 智商雷达 · 开发文档
 
-- 版本：v1 定稿
-- 日期：2026-10-17
-- 评审：两位独立评审人共 5 轮，最终版本双方均「通过」
+- 版本：v1.1，增加两次独立定时兜底
+- 日期：2026-10-18
+- 原始 v1 评审：两位独立评审人共 5 轮，最终版本双方均「通过」；本次扩展另有离线测试。
 - 范围：**数据采集**与**展示页面**。部署方法见 `docs/DEPLOY.md`（单独文档）。
 
 ---
@@ -13,7 +13,7 @@
 
 **要做：**
 
-- 每 6 小时自动采集一次主站分数，存为 `public/radar.json`。
+- 每天 4 个固定计划点采集主站分数，存为 `public/radar.json`；每轮由独立 Worker 在计划后 20、40 分钟各检查一次，未完整更新时补触发。
 - 静态页面展示「模型 × 推理档位」矩阵：纵向模型，横向档位，顺序固定 `Low → Medium → High → XHigh → Max → Ultra`。
 - 每格只显示分数（一位小数）和 0–150 的进度条。
 - 深色（默认）与浅色两套主题，用户可切换。适配手机。
@@ -52,11 +52,17 @@
 ## 3. 总体架构与目录
 
 ```
-GitHub Actions（每 6 小时）
+GitHub Actions（UTC 00:37、06:37、12:37、18:37；实际触发可能延迟）
+  └─ scripts/check_round.py        检查本轮是否已完整更新；已完成则跳过
   └─ python3 scripts/collect.py      读旧 radar.json → 请求主站 → 校验 → 合并 → 写新 radar.json
   └─ git commit + push（有变化才提交）
+  └─ scripts/check_round.py        核验完整更新时间；部分成功也标记工作流失败
         └─ 静态托管平台自动部署（见 DEPLOY.md）
               └─ 用户访问 index.html → 读取同源 radar.json → 渲染矩阵
+
+Cloudflare Worker（独立于 GitHub cron，每个计划点后 20、40 分钟各检查一次）
+  └─ 读取 main 分支 radar.json → 本轮未完整成功或读取结果未知 → workflow_dispatch
+        └─ 同一个 Actions 工作流串行执行，并再次检查最新数据，避免重复采集
 ```
 
 仓库目录：
@@ -67,8 +73,14 @@ public/
   radar.json            数据文件（采集器生成并提交）
 scripts/
   collect.py            采集器（仅 Python 标准库，兼容 3.10+）
+  check_round.py        固定轮次判断、采集前去重与采集后核验
+worker/
+  watchdog.mjs         独立定时兜底，无第三方依赖
+  wrangler.jsonc       两条 UTC Cron 与 Worker 配置
 tests/
   test_collect.py       采集器离线单测（unittest）
+  test_check_round.py   轮次与核验离线单测（unittest）
+  test_watchdog.mjs     Worker 离线单测（Node.js 内置测试）
   fixtures/             单测与本地预览用的样例 JSON
 .github/workflows/
   collect.yml           定时采集
@@ -299,7 +311,10 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 
 ### 6.1 要点
 
-- 触发：`schedule` 每 6 小时一次，分钟取非 0（如 `37 */6 * * *`，UTC）；外加 `workflow_dispatch` 便于手动补跑。GitHub 定时可能延迟或偶尔丢失一次，丢失只表现为页面时间更旧。
+- 触发：`schedule: 37 */6 * * *`（UTC）；外加 `workflow_dispatch`，可选输入 `round_start` 为原计划点的秒级 UTC 时间。手动留空时按实际开始检查的时间计算最近计划点。
+- GitHub cron 是计划时间，实际启动可能延迟；不使用上次实际成功时间加 6 小时来推算下一轮。独立 Worker 每轮在计划后 20、40 分钟各检查一次，配置见 [部署文档第 8 节](DEPLOY.md#8-cloudflare-worker独立定时兜底)。
+- 成功依据：仓库 `radar.json` 结构有效，且 `本轮计划点 <= updated_at <= 当前时间`。仅有运行记录、运行中状态或 Actions 绿勾，都不能代替完整更新时间。
+- 采集前：检出最新 main 后检查完整更新时间；已完成则跳过采集与提交。Worker 传入的计划点固定不变，即使补跑排队跨到下一轮也不重新归属轮次。
 - `permissions: contents: write`，使用自带 `GITHUB_TOKEN` 推送。
 - `concurrency: { group: radar-collect, cancel-in-progress: false }`，定时与手动不会同时运行。
 - `timeout-minutes: 15`。
@@ -307,54 +322,18 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 - 推送被拒（期间有人推了代码）→ `git pull --rebase` 后重推，最多 3 次；rebase 冲突则放弃本轮（下轮重来）。**禁止强推。**
 - **只在 main 上运行**：job 条件 `github.ref == 'refs/heads/main'`，checkout 显式 `ref: main`，pull/push 都指向 main。从其他分支手动触发时整个 job 跳过，避免把其他分支的提交推进 main。
 
-### 6.2 骨架
+### 6.2 执行顺序与验证
 
-```yaml
-name: 采集智商雷达
-on:
-  schedule:
-    - cron: "37 */6 * * *"
-  workflow_dispatch:
-permissions:
-  contents: write
-concurrency:
-  group: radar-collect
-  cancel-in-progress: false
-jobs:
-  collect:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: main
-      - name: 采集
-        run: python3 -I scripts/collect.py --data public/radar.json --summary "$RUNNER_TEMP/summary.md"
-      - name: 提交并推送
-        env:
-          OWNER_NAME: ${{ github.repository_owner }}
-          OWNER_EMAIL: ${{ vars.RADAR_GIT_EMAIL }}
-        run: |
-          if git diff --quiet -- public/radar.json; then echo "数据无变化"; exit 0; fi
-          if [ -n "$OWNER_EMAIL" ]; then
-            git config user.name  "$OWNER_NAME"
-            git config user.email "$OWNER_EMAIL"
-          else
-            echo "::warning::未设置 RADAR_GIT_EMAIL，使用 github-actions[bot] 身份提交（Vercel 免费版不会自动部署）"
-            git config user.name  "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          fi
-          git add public/radar.json
-          git commit -F "$RUNNER_TEMP/summary.md"
-          for i in 1 2 3; do
-            git push origin HEAD:main && exit 0
-            git pull --rebase origin main || { git rebase --abort; exit 1; }
-          done
-          exit 1
-```
+唯一可执行配置以 [collect.yml](../.github/workflows/collect.yml) 为准：检出 main → 检查本轮 → 按需采集 → 提交并推送 → 核验完整更新。
 
-采集步骤退出码非 0（1 或 2）时后续步骤不执行；按 5.3 的顺序，此时数据文件一定未改动。工作流显示失败，GitHub 会按账号通知设置提醒。
+- 采集器本身的退出码、部分成功时写入可用分数及沿用旧值的规则不变。采集器退出非 0 时，数据文件未改动，后续步骤不执行。
+- 部分成功时先保存、推送可用数据，再由 `check_round.py --require-complete` 返回 1，将工作流标为失败。下一次兜底仍会根据未前进的 `updated_at` 补跑。
+- Worker 仅读取 GitHub 仓库最新数据，不读取线上 Pages JSON；部署缓存或部署失败不应导致重复采集。
+- Worker 读取数据失败时，不将未知状态视为成功，仍补触发一次，由 Actions 检查本地最新数据。GitHub POST 失败或超时会明确报错，不在同一检查中连续派发。
+- 每轮最多两次独立检查，每次最多一个补触发请求；已有任务运行时也可提交备用运行，串行开始后再次检查。迟到的原定时运行同样去重。
+- 第二次检查结束后不再自动增加检查。服务故障导致两次补跑均失败时，工作流或 Worker 的失败记录可见，但不能保证当轮一定成功。
+
+离线验证：`python3 -m unittest discover -s tests -p 'test_*.py'`；Worker 使用 Node.js 22+ 执行 `node --test tests/test_watchdog.mjs`。无需真实请求数据源或触发 GitHub 写操作。
 
 ---
 
@@ -369,7 +348,7 @@ jobs:
   <header class="intro">                       标题区（面板上方，顶部留白避开宿主叠加的按钮）
     <h1>智商雷达</h1>
     <p>说明 1：展示内容与六档顺序</p>
-    <p>说明 2：数据来自社区、仅供参考、每 6 小时更新、「更新于」含义</p>
+    <p>说明 2：数据来自社区、仅供参考、每天都会刷新、「更新于」含义</p>
   </header>
   <main class="panel">                         面板（原站同款渐变背景、圆角边框）
     <div class="bar">                          右对齐：更新时间 + 主题按钮
@@ -388,7 +367,7 @@ jobs:
 ```
 
 - `<title>智商雷达</title>`，`<html lang="zh-CN">`，`<meta name="viewport" content="width=device-width, initial-scale=1">`。
-- 页面只有一个 `h1`（标题区内）。说明文字不写数据来源的名称，只说明「来自社区、有一定参考价值但存在波动、每 6 小时更新」。标题区顶部留白约 44px（手机 40px），使右上方不被宿主叠加的悬浮按钮遮挡。
+- 页面只有一个 `h1`（标题区内）。说明文字不写数据来源的名称，只说明「来自社区、有一定参考价值但存在波动、每天都会刷新」。标题区顶部留白约 44px（手机 40px），使右上方不被宿主叠加的悬浮按钮遮挡。
 - 时间：`updated_at` 转北京时间，格式 `YYYY-MM-DD HH:mm`；为 `null` 显示 `更新于 —`。
 - 不显示任何采集失败、加载失败信息。
 

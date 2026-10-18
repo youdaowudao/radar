@@ -1,8 +1,14 @@
 name: 采集智商雷达
+run-name: 采集智商雷达 · ${{ inputs.round_start || github.event_name }}
 on:
   schedule:
     - cron: "37 */6 * * *"
   workflow_dispatch:
+    inputs:
+      round_start:
+        description: "本轮原计划点（UTC，Worker 自动填写；手动运行留空）"
+        required: false
+        type: string
 permissions:
   contents: write
 concurrency:
@@ -17,9 +23,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main
+      - name: 检查本轮是否已完整更新
+        id: round
+        env:
+          REQUESTED_ROUND_START: ${{ inputs.round_start }}
+        run: python3 -I scripts/check_round.py --data public/radar.json --round-start "$REQUESTED_ROUND_START" >> "$GITHUB_OUTPUT"
       - name: 采集
+        if: steps.round.outputs.collect == 'true'
         run: python3 -I scripts/collect.py --data public/radar.json --summary "$RUNNER_TEMP/summary.md"
       - name: 提交并推送
+        if: steps.round.outputs.collect == 'true'
         env:
           OWNER_NAME: ${{ github.repository_owner }}
           OWNER_EMAIL: ${{ vars.RADAR_GIT_EMAIL }}
@@ -40,3 +53,8 @@ jobs:
             git pull --rebase origin main || { git rebase --abort; exit 1; }
           done
           exit 1
+      - name: 确认本轮完整更新
+        if: steps.round.outputs.collect == 'true'
+        env:
+          ROUND_START: ${{ steps.round.outputs.round_start }}
+        run: python3 -I scripts/check_round.py --data public/radar.json --round-start "$ROUND_START" --require-complete

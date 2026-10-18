@@ -1,10 +1,10 @@
 # 「智商雷达」部署清单
 
-调研日期：2026-10-17。「已核实」= 有官方出处；「待实测」= 首次上线时必须验证。
+调研日期：2026-10-17；独立定时兜底补充于 2026-10-18。「已核实」= 有官方出处；「待实测」= 首次上线时必须验证。
 
 ## 1. 部署约定
 
-- 首选 **Vercel Hobby + Git 集成 + 仓库主人身份提交**；备选 **Cloudflare Pages Git 集成**。
+- 当前使用 **Cloudflare Pages Git 集成**（见第 5 节）；第 2–4 节保留原 Vercel 方案的调研记录。
 - 个人账号私有仓库，生产分支 `main`，输出目录 `public`，无构建步骤。
 - 工作流以[开发文档第 6 章](DEVELOPMENT.md)为准，本文不提供 workflow。
 
@@ -56,7 +56,7 @@
 - **Vercel CLI + Token**：受作者检查约束且需 Token，不采用。**已核实（[员工说明][vx]）**。
 - **Wrangler 上传**：需增加上传步骤和 Cloudflare Token，本项目用 Git 集成，因此不用。**已核实（[CI 上传][cu]）**。
 
-## 5. Cloudflare Pages：备选步骤
+## 5. Cloudflare Pages：当前部署步骤
 
 1. Workers & Pages 创建 **Pages → Connect to Git**，授权个人私有仓库，Production branch 选 `main`。**已核实（[Git 集成][cg]）**。
 2. Framework preset = **None**；Root directory = 仓库根目录；Build output directory = **`public`**；Build command = **`exit 0`**。**已核实（[静态 HTML][cs]）**。
@@ -108,6 +108,81 @@ Markdown 文件只放一个 iframe，替换域名：
 7. [ ] 确认 Markdown 模式，iframe 请求无凭据参数；响应头、重定向及宿主 CSP 不阻止嵌入。
 8. [ ] 检查清洗后尺寸属性；桌面、手机宽高和滚动可用，调整顶部预留高度。
 9. [ ] 等待一次定时采集与自动部署，核对数据时间、失败记录和用量余量。
+
+## 8. Cloudflare Worker：独立定时兜底
+
+先把本次代码提交并推送到 GitHub 的 `main`，让新的工作流及页面文案生效；然后设置 Worker。页面部署仍由原 Cloudflare Pages Git 集成负责，不要改变 Pages 的 `public` 输出目录。
+
+### 8.1 固定时间与判断规则
+
+GitHub 保留 `37 */6 * * *`。以下全部是新加坡时间（UTC+8），是计划时间，不是 GitHub 实际启动时间：
+
+| GitHub 原计划点 | Worker 第一次检查 | Worker 第二次检查 |
+|---|---|---|
+| 02:37 | 02:57 | 03:17 |
+| 08:37 | 08:57 | 09:17 |
+| 14:37 | 14:57 | 15:17 |
+| 20:37 | 20:57 | 21:17 |
+
+Worker 每天 8 次检查，每个计划点后 20、40 分钟各检查一次。两次都以同一原计划点判断是否完成；不按上次实际成功时间重新计时。Worker 用 `controller.scheduledTime` 识别原计划点，即使自身实际执行稍有延迟也不会改轮次。
+
+读取 GitHub `main` 的 `public/radar.json`，只有有效的 `updated_at >= 本轮原计划点` 且不在未来才跳过，否则通过 `workflow_dispatch` 补触发一次。读取结果未知时也交给 Actions 再次检查；正在运行不等于成功，备用任务串行开始后再次去重。部分成功不会让完整更新时间前进，第二次检查仍可补跑。
+
+### 8.2 准备 Worker 专用 GitHub PAT
+
+在 GitHub **Settings → Developer settings → Personal access tokens → Fine-grained tokens** 中准备一个仅授权 `youdaowudao/radar` 的专用 Token：
+
+- Resource owner：`youdaowudao`。
+- Repository access：**Only select repositories → radar**。
+- Repository permissions → **Actions: Read and write**（触发工作流需要写权限）。
+- Repository permissions → **Contents: Read-only**（读取私有仓库最新 JSON）。
+- **Metadata: Read-only** 为默认权限。
+
+把值直接录入下面的 Worker Secret，不写入源码、普通变量或聊天。此 PAT 只用于外部触发，Actions 内部仍使用原有的 `GITHUB_TOKEN` 提交数据。管理当前工作区 `gh` 的认证配置不需要改变。
+
+官方依据：[触发工作流权限](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)、[读取仓库内容权限](https://docs.github.com/en/rest/repos/contents#get-repository-content)。
+
+### 8.3 用 Cloudflare 网页设置（无需安装工具）
+
+1. 打开 **Workers & Pages**，创建一个独立的 **Worker**，名称建议 `radar-watchdog`。这是新的定时 Worker，不是现有 Pages 项目。
+2. 进入 Worker 的代码编辑器，将默认示例完整替换为仓库 [worker/watchdog.mjs](../worker/watchdog.mjs) 的内容并部署。它是单文件 ES Module，无依赖；仓库、工作流和分支已固定为 `youdaowudao/radar`、`collect.yml`、`main`，不需要填写其他变量。
+3. 进入 Worker **Settings → Variables and Secrets → Add**，选择类型 **Secret**，名称填 **`RADAR_GITHUB_TOKEN`**，值填上一步的专用 PAT，保存并部署。
+4. 最后进入 Worker 的 **Settings → Triggers → Cron Triggers → Add Cron Trigger**，使用自定义表达式，分别添加以下两条。Cloudflare 此处使用 **UTC**，不要改成上表的新加坡小时：
+
+   ```text
+   57 0,6,12,18 * * *
+   17 1,7,13,19 * * *
+   ```
+
+   第二条比原计划点晚 40 分钟，已跨小时，所以 UTC 小时为 **1、7、13、19**。
+
+5. 启用该 Worker 的 Observability / Workers Logs，以便查看检查结果。定时变更最多可能需要约 15 分钟传播。HTTP 访问只返回 404，不会触发采集；不要通过访问 Worker URL 测试定时任务。
+
+官方依据：[Cron 设置与传播时间](https://developers.cloudflare.com/workers/configuration/cron-triggers/)、[Secret 设置](https://developers.cloudflare.com/workers/configuration/secrets/)、[scheduledTime 含义](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/#properties)。
+
+### 8.4 使用 Wrangler 的替代方式
+
+已有本地 Node.js / Wrangler 环境时，可在仓库根目录运行：
+
+```bash
+npx wrangler login
+npx wrangler deploy --config worker/wrangler.jsonc
+npx wrangler secret put RADAR_GITHUB_TOKEN --config worker/wrangler.jsonc
+```
+
+最后一条在交互输入中填写专用 PAT。配置文件已经包含两条 Cron 和日志开关。Wrangler 方式第一次部署后立即设置 Secret，并在下个检查点前完成；若错过，首次检查会明确报告缺少 Secret，后续检查在设置完成后恢复。网页方式按 8.3 先配 Secret、后加 Cron。
+
+### 8.5 验收与排查
+
+- Worker 日志为结构化记录：`round_start` 是原 UTC 计划点，`check` 为 1 或 2；`action: skip` 表示本轮已完整成功，`action: dispatch` 表示已补触发。第一次补跑成功后，第二次应为 `skip`。
+- `read-unavailable` 表示 JSON 无法核实，Worker 仍交给 Actions 再次检查；应核对 PAT 的 Contents 读取权限。`dispatch-failed` 或 Cron 失败表示补触发未确认成功，应检查 Token 到期时间、仓库选择、Actions 读写权限及 GitHub 可用性。
+- GitHub Actions 中，外部补跑的运行名称会包含原 UTC 计划点。任务开始后若本轮已完成，只执行检查并跳过采集；部分成功则先推送有效数据，再在完整更新核验步骤显示失败。
+- 在仓库 **Actions → 采集智商雷达 → Run workflow** 中手动测试时选择 `main`。`round_start` 留空表示当前最近计划点；也可填有效 UTC 计划点，例如 `2026-10-18T00:37:00Z`。已完整更新时跳过是正常结果，不需要改坏数据来测试。
+- 这里核验的是采集入库。若 GitHub JSON 已新而线上仍旧，检查现有 Pages 自动部署；不要增加采集频率来解决部署问题。
+- 正常最多 4 次采集/天；每轮两次补跑，最坏最多 12 次采集/天。以每次都产生部署计算，31 天最多 372 次，另需加上日常代码部署。Pages Free 的 500 次/月额度见第 5 节。
+- 本地离线测试：`python3 -m unittest discover -s tests -p 'test_*.py'`、`node --test tests/test_watchdog.mjs`（Node.js 22+）。测试不使用真实 Token、不请求源站、不发送真实补触发。
+
+这是两次固定兜底，不是高频轮询。Worker 或 GitHub 服务持续故障、两次补跑均失败时仍可能没有完整更新；失败会留下明确记录，不额外启动第三次检查。
 
 [vg]: https://vercel.com/docs/git#deploying-private-git-repositories
 [va]: https://vercel.com/docs/deployments/troubleshoot-project-collaboration
