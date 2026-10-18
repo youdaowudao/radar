@@ -45,12 +45,62 @@ test("配置文件的定时表达式与处理器一致，每天只有八次检�
   assert.equal(config.workers_dev, false);
 });
 
-test("错误的 Cron、小时、秒数或事件时间不会触发另一轮", () => {
+test("错误的 Cron 或无效事件时间在发请求前被拒绝", () => {
   for (const controller of [event("17 0,6,12,18 * * *", "2026-10-18T00:17:00Z"),
-    event(SECOND, "2026-10-18T00:17:00Z"), event(FIRST, "2026-10-18T00:57:01Z"),
-    { cron: FIRST, scheduledTime: NaN }]) {
+    { cron: FIRST, scheduledTime: NaN }, { cron: FIRST, scheduledTime: Infinity },
+    { cron: FIRST, scheduledTime: 0.5 }, { cron: FIRST, scheduledTime: "2026-10-18T00:57:00Z" },
+    { cron: FIRST, scheduledTime: 9_000_000_000_000_000 }]) {
     assert.throws(() => roundForEvent(controller));
   }
+});
+
+test("复现 Cloudflare 生产日志的秒与毫秒，两次检查均归属 14:37 新加坡这轮", () => {
+  for (const [cron, time, check] of [
+    [FIRST, "2026-10-18T06:57:45.676Z", 1],
+    [SECOND, "2026-10-18T07:17:46.282Z", 2],
+  ]) {
+    assert.deepEqual(roundForEvent(event(cron, time)), {
+      start: Date.parse("2026-10-18T06:37:00Z"),
+      round_start: "2026-10-18T06:37:00Z", check,
+    });
+  }
+});
+
+test("秒级和分钟级延迟均按对应 Cron 的最近检查点定位，原计划点始终归零秒", () => {
+  for (const hour of [0, 6, 12, 18]) {
+    const start = Date.UTC(2026, 9, 18, hour, 37);
+    for (const [cron, minutes, check] of [[FIRST, 20, 1], [SECOND, 40, 2]]) {
+      for (const jitter of [1, 999, 45_676, 59_999, 60_000, 5 * 60_000 + 282, 2 * 60 * 60_000]) {
+        const result = roundForEvent({ cron, scheduledTime: start + minutes * 60_000 + jitter });
+        assert.equal(result.start, start);
+        assert.equal(result.round_start, new Date(start).toISOString().replace(".000Z", "Z"));
+        assert.equal(result.check, check);
+      }
+    }
+  }
+});
+
+test("第一次与第二次检查的边界各自固定，检查点前一毫秒仍属于前一轮", () => {
+  const start = Date.parse("2026-10-18T06:37:00Z");
+  for (const [cron, minutes] of [[FIRST, 20], [SECOND, 40]]) {
+    const scheduledTime = start + minutes * 60_000;
+    assert.equal(roundForEvent({ cron, scheduledTime: scheduledTime - 1 }).start, start - 6 * 60 * 60_000);
+    assert.equal(roundForEvent({ cron, scheduledTime }).start, start);
+  }
+  assert.equal(roundForEvent(event(SECOND, "2026-01-01T00:00:45.676Z")).round_start, "2025-12-31T18:37:00Z");
+});
+
+test("生产时间格式的旧数据会补触发，第二次检查遇到完整新数据则跳过", async () => {
+  const first = harness(data("2026-10-18T04:15:26Z"));
+  first.options.now = Date.parse("2026-10-18T06:57:45.676Z");
+  const result = await checkRound(event(FIRST, "2026-10-18T06:57:45.676Z"), ENV, first.options);
+  assert.equal(result.action, "dispatch");
+  assert.deepEqual(JSON.parse(first.calls[1].body), { ref: "main", inputs: { round_start: "2026-10-18T06:37:00Z" } });
+  assert.equal(first.logs.at(-1).scheduled_time, "2026-10-18T06:57:45.676Z");
+  const second = harness(data("2026-10-18T06:58:55Z"));
+  second.options.now = Date.parse("2026-10-18T07:17:46.282Z");
+  assert.equal((await checkRound(event(SECOND, "2026-10-18T07:17:46.282Z"), ENV, second.options)).action, "skip");
+  assert.equal(second.calls.length, 1);
 });
 
 test("实际启动延迟跨到下一轮，仍使用 scheduledTime 对应的原计划点", async () => {

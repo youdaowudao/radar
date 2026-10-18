@@ -10,12 +10,14 @@ export function roundForEvent(controller) {
   if (delay === null || !Number.isSafeInteger(controller.scheduledTime)) {
     throw new Error("不支持的定时事件，请核对两条 Cron 配置");
   }
-  // 使用原定时间，不使用实际启动时间；第二次检查已经跨到下一个 UTC 小时。
-  const start = new Date(controller.scheduledTime - delay * 60_000);
-  if (!Number.isFinite(start.getTime()) || start.getUTCHours() % 6 !== 0 ||
-      start.getUTCMinutes() !== 37 || start.getUTCSeconds() !== 0 || start.getUTCMilliseconds() !== 0) {
-    throw new Error("定时事件没有对应到有效的 UTC 计划点");
-  }
+  // 事件时间可以带秒、毫秒或有少量迟到，不能要求恰好是整分。
+  // 以 Cron 的六小时周期向前定位最近检查点，再归一到原计划点的 00 秒。
+  // 仍使用 scheduledTime，不使用处理函数实际开始时的 Date.now()。
+  const period = 6 * 60 * 60_000;
+  const minute = 37 * 60_000;
+  const shifted = controller.scheduledTime - delay * 60_000;
+  const start = new Date(Math.floor((shifted - minute) / period) * period + minute);
+  if (!Number.isFinite(start.getTime())) throw new Error("无效的定时事件时间");
   return { start: start.getTime(), round_start: start.toISOString().replace(".000Z", "Z"), check: delay === 20 ? 1 : 2 };
 }
 
@@ -46,7 +48,11 @@ export async function checkRound(controller, env, options = {}) {
   }
   const fetcher = options.fetch ?? globalThis.fetch;
   const logger = options.log ?? ((message) => console.log(JSON.stringify(message)));
-  const log = (action, extra = {}) => logger({ round_start: round.round_start, check: round.check, action, ...extra });
+  const log = (action, extra = {}) => logger({
+    round_start: round.round_start, check: round.check, action,
+    scheduled_time: new Date(controller.scheduledTime).toISOString(),
+    checked_at: new Date(now).toISOString(), ...extra,
+  });
   const request = async (path, method, body) => {
     try {
       return await fetcher(API + path, {

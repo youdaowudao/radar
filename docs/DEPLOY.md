@@ -124,7 +124,7 @@ GitHub 保留 `37 */6 * * *`。以下全部是新加坡时间（UTC+8），是�
 | 14:37 | 14:57 | 15:17 |
 | 20:37 | 20:57 | 21:17 |
 
-Worker 每天 8 次检查，每个计划点后 20、40 分钟各检查一次。两次都以同一原计划点判断是否完成；不按上次实际成功时间重新计时。Worker 用 `controller.scheduledTime` 识别原计划点，即使自身实际执行稍有延迟也不会改轮次。
+Worker 每天 8 次检查，每个计划点后 20、40 分钟各检查一次。两次都以同一原计划点判断是否完成；不按上次实际成功时间重新计时。Worker 用 `controller.scheduledTime` 和对应 Cron 的六小时周期向前定位最近检查点，再归一到原计划点的 00 秒；事件时间带秒、毫秒或少量分钟级迟到也有效，不要求恰好在整分执行。
 
 读取 GitHub `main` 的 `public/radar.json`，只有有效的 `updated_at >= 本轮原计划点` 且不在未来才跳过，否则通过 `workflow_dispatch` 补触发一次。读取结果未知时也交给 Actions 再次检查；正在运行不等于成功，备用任务串行开始后再次去重。部分成功不会让完整更新时间前进，第二次检查仍可补跑。
 
@@ -158,6 +158,8 @@ Worker 每天 8 次检查，每个计划点后 20、40 分钟各检查一次。�
 
 5. 启用该 Worker 的 Observability / Workers Logs，以便查看检查结果。定时变更最多可能需要约 15 分钟传播。HTTP 访问只返回 404，不会触发采集；不要通过访问 Worker URL 测试定时任务。
 
+通过网页粘贴创建的 Worker 不会自动跟随 GitHub 源码更新。后续修复升级时，重复第 2 步，完整粘贴最新 `watchdog.mjs` 并部署即可；已有 Secret 和两条 Cron 会保留。
+
 官方依据：[Cron 设置与传播时间](https://developers.cloudflare.com/workers/configuration/cron-triggers/)、[Secret 设置](https://developers.cloudflare.com/workers/configuration/secrets/)、[scheduledTime 含义](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/#properties)。
 
 ### 8.4 使用 Wrangler 的替代方式
@@ -174,7 +176,7 @@ npx wrangler secret put RADAR_GITHUB_TOKEN --config worker/wrangler.jsonc
 
 ### 8.5 验收与排查
 
-- Worker 日志为结构化记录：`round_start` 是原 UTC 计划点，`check` 为 1 或 2；`action: skip` 表示本轮已完整成功，`action: dispatch` 表示已补触发。第一次补跑成功后，第二次应为 `skip`。
+- Worker 日志为结构化记录：`round_start` 是原 UTC 计划点，`check` 为 1 或 2，`scheduled_time` 是事件原始时间，`checked_at` 是检查开始时间；`action: skip` 表示本轮已完整成功，`action: dispatch` 表示已补触发。第一次补跑成功后，第二次应为 `skip`。
 - `read-unavailable` 表示 JSON 无法核实，Worker 仍交给 Actions 再次检查；应核对 PAT 的 Contents 读取权限。`dispatch-failed` 或 Cron 失败表示补触发未确认成功，应检查 Token 到期时间、仓库选择、Actions 读写权限及 GitHub 可用性。
 - GitHub Actions 中，外部补跑的运行名称会包含原 UTC 计划点。任务开始后若本轮已完成，只执行检查并跳过采集；部分成功则先推送有效数据，再在完整更新核验步骤显示失败。
 - 在仓库 **Actions → 采集智商雷达 → Run workflow** 中手动测试时选择 `main`。`round_start` 留空表示当前最近计划点；也可填有效 UTC 计划点，例如 `2026-10-18T00:37:00Z`。已完整更新时跳过是正常结果，不需要改坏数据来测试。
