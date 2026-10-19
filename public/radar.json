@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-10-19T06:58:49Z",
+  "updated_at": "2026-10-19T12:59:18Z",
   "scores": [
     {
       "model": "gpt-6.1-sol",
@@ -9,17 +9,17 @@
     {
       "model": "gpt-6.1-sol",
       "effort": "medium",
-      "score": 79.3839770962733
+      "score": 78.99335209627328
     },
     {
       "model": "gpt-6.1-sol",
       "effort": "high",
-      "score": 99.4646057067932
+      "score": 99.07398070679321
     },
     {
       "model": "gpt-6.1-sol",
       "effort": "xhigh",
-      "score": 95.30823209049016
+      "score": 97.65198209049015
     },
     {
       "model": "gpt-6.1-sol",
@@ -169,7 +169,7 @@
     {
       "model": "gpt-5.6-luna",
       "effort": "max",
-      "score": 52.612606661787865
+      "score": 51.440731661787865
     }
   ]
 }
