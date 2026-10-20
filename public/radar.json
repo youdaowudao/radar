@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-10-20T12:59:18Z",
+  "updated_at": "2026-10-20T18:58:57Z",
   "scores": [
     {
       "model": "gpt-6.1-sol",
@@ -24,7 +24,7 @@
     {
       "model": "gpt-6.1-sol",
       "effort": "max",
-      "score": 104.08849749986604
+      "score": 105.25574287023642
     },
     {
       "model": "gpt-6.1-sol",
@@ -39,27 +39,27 @@
     {
       "model": "gpt-6-astra",
       "effort": "medium",
-      "score": 86.94398537660257
+      "score": 89.67836037660257
     },
     {
       "model": "gpt-6-astra",
       "effort": "high",
-      "score": 104.95213852837774
+      "score": 104.56151352837776
     },
     {
       "model": "gpt-6-astra",
       "effort": "xhigh",
-      "score": 115.03535098973606
+      "score": 113.08222598973607
     },
     {
       "model": "gpt-6-astra",
       "effort": "max",
-      "score": 108.38131009615384
+      "score": 106.81881009615384
     },
     {
       "model": "gpt-6-astra",
       "effort": "ultra",
-      "score": 107.34748446325533
+      "score": 106.95685946325531
     },
     {
       "model": "gpt-6-sol",
@@ -84,7 +84,7 @@
     {
       "model": "gpt-6-sol",
       "effort": "max",
-      "score": 67.29872471278722
+      "score": 66.79649256993008
     },
     {
       "model": "gpt-6-sol",
@@ -94,27 +94,27 @@
     {
       "model": "gpt-6-luna",
       "effort": "low",
-      "score": 14.733816964285714
+      "score": 14.510602678571427
     },
     {
       "model": "gpt-6-luna",
       "effort": "medium",
-      "score": 26.460427438280803
+      "score": 26.515574497104335
     },
     {
       "model": "gpt-6-luna",
       "effort": "high",
-      "score": 35.37377165318342
+      "score": 35.725334153183425
     },
     {
       "model": "gpt-6-luna",
       "effort": "xhigh",
-      "score": 48.03825081168831
+      "score": 47.549969561688314
     },
     {
       "model": "gpt-6-luna",
       "effort": "max",
-      "score": 50.24770821462576
+      "score": 50.1640028574829
     },
     {
       "model": "gpt-5.6-sol",
