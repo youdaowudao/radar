@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-10-22T18:59:11Z",
+  "updated_at": "2026-10-23T00:59:19Z",
   "scores": [
     {
       "model": "gpt-6.1-sol",
@@ -169,7 +169,7 @@
     {
       "model": "gpt-5.6-luna",
       "effort": "max",
-      "score": 51.440731661787865
+      "score": 52.221981661787865
     }
   ]
 }
