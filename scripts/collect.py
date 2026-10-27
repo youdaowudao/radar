@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""采集 codexradar.com 主站「雷达分」矩阵，合并写入 JSON。仅用标准库。
+"""采集 codexradar.com 主站「降智雷达」三题总分矩阵，合并写入 JSON。仅用标准库。
 
 用法: python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 """
@@ -20,8 +20,8 @@ import urllib.request
 import zlib
 
 BASE = "https://codexradar.com"
-BINDING_PATH = "/data/radar-bench-binding.json"
-CELL_PATH = "/api/radar-bench-score"
+RESULTS_PATH = "/data/codex-three-task-results.json"
+RESULTS_SCHEMA = "codex-three-task-results/1"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
@@ -34,6 +34,9 @@ HEADERS = {
 }
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 SCORE_MAX = 150
+# 总分 = 庞贝 score100 / 2 + 鹈鹕 score / 2 + 糖果答对 50，与主站页面显示一致
+TASK_MAX = 100
+CANDY_POINTS = 50
 MAX_BODY = 1 << 20
 MIN_INTERVAL = 1.5
 REQUEST_LIMIT = 30
@@ -208,7 +211,6 @@ class Client:
         self.monotonic = monotonic
         self.deadline = None
         self.last_end = None
-        self.denied = False
 
     def start(self):
         self.deadline = self.monotonic() + ROUND_LIMIT
@@ -235,9 +237,6 @@ class Client:
             self.last_end = self.monotonic()
             if status == 200:
                 return 200, obj, None
-            if status in (401, 403):
-                self.denied = True
-                return status, None, "HTTP %d" % status
             if status == 429:
                 wait, reason = _retry_after_seconds(retry_after), "HTTP 429"
             elif status in RETRY_STATUS:
@@ -295,44 +294,58 @@ def load_old(path):
     return {"updated_at": updated_at if ok else None, "scores": scores}
 
 
-def parse_binding(obj):
-    """校验并返回 [(model, effort)]；不合格抛 ValueError。"""
+def _task_value(row, task, key):
+    part = row.get(task)
+    if not isinstance(part, dict) or key not in part:
+        raise ValueError("缺少 %s.%s" % (task, key))
+    return part[key]
+
+
+def total_score(row):
+    """5.4。返回 (是否成功, score, 失败原因)；任一题暂无结果时成功且 score 为 None。"""
+    try:
+        pompeii = _task_value(row, "pompeii", "score100")
+        pelican = _task_value(row, "pelican", "score")
+        candy = _task_value(row, "candy", "correct")
+    except ValueError as e:
+        return False, None, str(e)
+    if pompeii is None or pelican is None or candy is None:
+        return True, None, ""
+    for v in (pompeii, pelican):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= TASK_MAX:
+            return False, None, "分项分数无效"
+    if not isinstance(candy, bool):
+        return False, None, "糖果结果无效"
+    return True, pompeii / 2 + pelican / 2 + (CANDY_POINTS if candy else 0), ""
+
+
+def parse_results(obj):
+    """校验成绩文件，返回 (combos, results)；整体不合格抛 ValueError。"""
     if not isinstance(obj, dict):
-        raise ValueError("binding 不是对象")
-    if obj.get("enabled") is not True or obj.get("production_read_verified") is not True:
-        raise ValueError("binding 的 enabled / production_read_verified 不为 true")
-    items = obj.get("model_efforts")
-    if not isinstance(items, list) or not items:
-        raise ValueError("model_efforts 不是非空数组")
-    combos = []
-    seen = set()
-    for item in items:
-        if not isinstance(item, dict):
-            raise ValueError("model_efforts 元素不是对象")
-        model, effort = item.get("model"), item.get("effort")
+        raise ValueError("不是对象")
+    if obj.get("schema") != RESULTS_SCHEMA:
+        raise ValueError("schema 不是 " + RESULTS_SCHEMA)
+    rows = obj.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("rows 不是非空数组")
+    combos, results = [], {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("rows 元素不是对象")
+        model, effort = row.get("model"), row.get("effort")
         if not isinstance(model, str) or not model or not isinstance(effort, str) or not effort:
-            raise ValueError("model_efforts 元素缺少 model 或 effort")
+            raise ValueError("rows 元素缺少 model 或 effort")
         if effort not in EFFORTS:
             print("警告: 丢弃六档以外的组合 %s/%s" % (_oneline(model), _oneline(effort)), file=sys.stderr)
             continue
-        if (model, effort) in seen:
+        combo = (model, effort)
+        if combo in results:
             continue
-        seen.add((model, effort))
-        combos.append((model, effort))
+        combos.append(combo)
+        results[combo] = total_score(row)
     if not combos:
         raise ValueError("清单为空")
-    return combos
-
-
-def validate_cell(obj, model, effort):
-    """5.4。返回 (是否成功, score, 失败原因)。"""
-    if not isinstance(obj, dict):
-        return False, None, "响应不是 JSON 对象"
-    if obj.get("model") != model or obj.get("effort") != effort:
-        return False, None, "model/effort 回显不一致"
-    if "score" not in obj or not valid_score(obj["score"]):
-        return False, None, "score 无效"
-    return True, obj["score"], ""
+    return combos, results
 
 
 def is_empty_round(old, combos, results):
@@ -425,41 +438,26 @@ def run(data_path, summary_path=None, fetch=fetch_json, sleep=time.sleep,
 
     client = Client(fetch, sleep, monotonic)
     client.start()
-    status, obj, reason = client.get(BINDING_PATH, None)
+    status, obj, reason = client.get(RESULTS_PATH, None)
     if status != 200:
-        print("错误: 读取 binding 失败（%s）" % reason, file=sys.stderr)
+        print("错误: 读取成绩文件失败（%s）" % reason, file=sys.stderr)
         return 1
     try:
-        combos = parse_binding(obj)
+        combos, results = parse_results(obj)
     except ValueError as e:
-        print("错误: binding 不合格（%s）" % e, file=sys.stderr)
+        print("错误: 成绩文件不合格（%s）" % e, file=sys.stderr)
         return 1
-
-    results = {}
-    for model, effort in combos:
-        combo = (model, effort)
-        if client.denied:
-            results[combo] = (False, None, "访问被拒，未请求")
-            continue
-        params = {"model": model, "effort": effort, "view": "summary",
-                  "selection": "user-selected-v1"}
-        status, obj, reason = client.get(CELL_PATH, params)
-        if status == 200:
-            ok, score, reason = validate_cell(obj, model, effort)
-            results[combo] = (ok, score, reason)
-        else:
-            results[combo] = (False, None, reason)
 
     in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
     for combo in combos:
         ok, _, reason = results[combo]
         if not ok:
-            msg = "%s/%s 读取失败：%s" % (combo[0], combo[1], reason)
+            msg = "%s/%s 成绩无效：%s" % (combo[0], combo[1], reason)
             print(("::warning::" if in_actions else "警告: ") + _oneline(msg), file=sys.stderr)
 
     n_ok = sum(1 for c in combos if results[c][0])
     if n_ok == 0:
-        print("错误: 没有任何格子读取成功，文件未改动", file=sys.stderr)
+        print("错误: 没有任何格子成绩有效，文件未改动", file=sys.stderr)
         return 1
     if is_empty_round(old, combos, results):
         print("错误: 全部格子返回空分数而旧数据有分数，疑似主站异常，文件未改动", file=sys.stderr)

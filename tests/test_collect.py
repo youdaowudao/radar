@@ -22,15 +22,24 @@ COMBOS = [("gpt-6-astra", "low"), ("gpt-6-astra", "high"),
           ("gpt-6-luna", "low"), ("gpt-6-luna", "medium")]
 
 
-def binding(combos=COMBOS, **over):
-    obj = {"enabled": True, "production_read_verified": True,
-           "model_efforts": [{"model": m, "effort": e} for m, e in combos]}
+def row(model, effort, pompeii=50.0, pelican=50.0, candy=True):
+    return {"model": model, "effort": effort, "pompeii": {"score100": pompeii},
+            "pelican": {"score": pelican}, "candy": {"correct": candy}}
+
+
+def results(rows, **over):
+    obj = {"schema": collect.RESULTS_SCHEMA, "rows": rows}
     obj.update(over)
     return obj
 
 
-def cell(model, effort, score):
-    return 200, {"model": model, "effort": effort, "score": score, "view": "summary"}, None
+def ok(rows):
+    return 200, results(rows), None
+
+
+def all_ok(base=10.0):
+    """总分依次为 base、base+1……（只用庞贝分，鹈鹕 0、糖果答错）。"""
+    return [row(*c, pompeii=(base + i) * 2, pelican=0, candy=False) for i, c in enumerate(COMBOS)]
 
 
 def read_text(path):
@@ -44,11 +53,10 @@ def old_file(scores, updated_at=OLD_TIME):
 
 
 class Env:
-    """假网络、假时钟。cells: {(model, effort): 响应或响应列表}，列表按序消费，末项重复。"""
+    """假网络、假时钟。resp 为成绩文件的响应或响应列表，列表按序消费，末项重复。"""
 
-    def __init__(self, cells=None, bind=None, cost=0):
-        self.bind = (200, binding(), None) if bind is None else bind
-        self.cells = cells or {}
+    def __init__(self, resp=None, cost=0):
+        self.resp = ok(all_ok()) if resp is None else resp
         self.cost = cost
         self.t = 0.0
         self.sleeps = []
@@ -64,9 +72,7 @@ class Env:
     def fetch(self, path, params, timeout):
         self.calls.append((path, params, timeout))
         self.t += self.cost
-        if path == collect.BINDING_PATH:
-            return self.bind
-        resp = self.cells[(params["model"], params["effort"])]
+        resp = self.resp
         if isinstance(resp, list):
             resp = resp.pop(0) if len(resp) > 1 else resp[0]
         return resp
@@ -99,85 +105,77 @@ class RunBase(unittest.TestCase):
     def scores(self):
         return {(s["model"], s["effort"]): s["score"] for s in self.read_data()["scores"]}
 
-    def all_ok(self, base=10.0):
-        return {c: cell(*c, base + i) for i, c in enumerate(COMBOS)}
-
 
 class MergeTests(RunBase):
     def test_01_all_success(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
-        self.assertEqual(self.run_collect(Env(self.all_ok())), 0)
+        env = Env()
+        self.assertEqual(self.run_collect(env), 0)
         d = self.read_data()
         self.assertEqual(d["updated_at"], NOW)
         self.assertEqual([s["score"] for s in d["scores"]], [10.0, 11.0, 12.0, 13.0])
         self.assertEqual([(s["model"], s["effort"]) for s in d["scores"]], COMBOS)
+        self.assertEqual([(p, q) for p, q, _ in env.calls], [(collect.RESULTS_PATH, None)])
 
-    def test_02_one_failure_keeps_old(self):
+    def test_02_one_invalid_row_keeps_old(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
-        cells = self.all_ok()
-        cells[COMBOS[1]] = (400, None, None)
-        self.assertEqual(self.run_collect(Env(cells)), 0)
+        rows = all_ok()
+        rows[1]["pompeii"]["score100"] = "x"
+        self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         d = self.read_data()
         self.assertEqual(d["updated_at"], OLD_TIME)
         self.assertEqual(self.scores(), {COMBOS[0]: 10.0, COMBOS[1]: 1.0, COMBOS[2]: 12.0, COMBOS[3]: 13.0})
         text = read_text(self.summary)
         self.assertTrue(text.startswith("数据: 更新智商雷达分数\n\n1. 本轮读取成功 3/4 格。\n"))
-        self.assertIn("2. 沿用旧值 1 格：gpt-6-astra/high（HTTP 400）。", text)
+        self.assertIn("2. 沿用旧值 1 格：gpt-6-astra/high（分项分数无效）。", text)
         self.assertIn("3. updated_at 未更新，仍为 " + OLD_TIME + "。", text)
 
     def test_03_new_combo_first_failure_is_null(self):
         self.write_old(old_file({COMBOS[0]: 1.0}))
-        cells = self.all_ok()
-        cells[COMBOS[3]] = (500, None, None)
-        self.assertEqual(self.run_collect(Env(cells)), 0)
+        rows = all_ok()
+        del rows[3]["candy"]
+        self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         self.assertIsNone(self.scores()[COMBOS[3]])
-        self.assertIn("首次失败留空 1 格", read_text(self.summary))
+        self.assertIn("首次失败留空 1 格：gpt-6-luna/medium（缺少 candy.correct）", read_text(self.summary))
 
     def test_05_removed_combo_disappears(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
-        env = Env({c: cell(*c, 5.0) for c in COMBOS[:3]}, bind=(200, binding(COMBOS[:3]), None))
-        self.assertEqual(self.run_collect(env), 0)
+        self.assertEqual(self.run_collect(Env(ok(all_ok()[:3]))), 0)
         self.assertEqual(set(self.scores()), set(COMBOS[:3]))
 
     def test_06_unknown_effort_ignored(self):
-        combos = COMBOS + [("gpt-6-astra", "turbo")]
-        env = Env(self.all_ok(), bind=(200, binding(combos), None))
-        self.assertEqual(self.run_collect(env), 0)
+        rows = all_ok() + [row("gpt-6-astra", "turbo")]
+        self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         self.assertEqual(set(self.scores()), set(COMBOS))
-        self.assertEqual(len(env.calls), 1 + len(COMBOS))
 
-    def test_07_403_aborts_round(self):
-        self.write_old(old_file({c: 1.0 for c in COMBOS}))
-        cells = self.all_ok()
-        cells[COMBOS[2]] = (403, None, None)
-        env = Env(cells)
-        self.assertEqual(self.run_collect(env), 0)
-        self.assertEqual(len(env.calls), 1 + 3)
-        self.assertEqual(self.scores(), {COMBOS[0]: 10.0, COMBOS[1]: 11.0, COMBOS[2]: 1.0, COMBOS[3]: 1.0})
-        self.assertEqual(self.read_data()["updated_at"], OLD_TIME)
+    def test_dedup_keeps_first(self):
+        rows = all_ok() + [row(*COMBOS[0], pompeii=100, pelican=100)]
+        self.assertEqual(self.run_collect(Env(ok(rows))), 0)
+        self.assertEqual(len(self.read_data()["scores"]), len(COMBOS))
+        self.assertEqual(self.scores()[COMBOS[0]], 10.0)
 
     def test_11_empty_round(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
         before = self.raw()
-        env = Env({c: cell(*c, None) for c in COMBOS})
+        env = Env(ok([row(*c, candy=None) for c in COMBOS]))
         self.assertEqual(self.run_collect(env), 1)
         self.assertEqual(self.raw(), before)
         self.assertFalse(os.path.exists(self.summary))
 
     def test_11b_empty_round_without_old_numbers_writes(self):
-        self.assertEqual(self.run_collect(Env({c: cell(*c, None) for c in COMBOS})), 0)
+        self.assertEqual(self.run_collect(Env(ok([row(*c, pompeii=None) for c in COMBOS]))), 0)
         self.assertEqual(set(self.scores().values()), {None})
 
     def test_11c_single_null_does_not_trigger_protection(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
-        cells = {c: (502, None, None) for c in COMBOS}
-        cells[COMBOS[0]] = cell(*COMBOS[0], None)
-        self.assertEqual(self.run_collect(Env(cells)), 0)
+        rows = [row(*c, pelican=-1) for c in COMBOS]
+        rows[0] = row(*COMBOS[0], pelican=None)
+        self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         self.assertEqual(self.scores(), {COMBOS[0]: None, COMBOS[1]: 1.0, COMBOS[2]: 1.0, COMBOS[3]: 1.0})
         self.assertEqual(self.read_data()["updated_at"], OLD_TIME)
 
-    def test_15_all_fail_leaves_file(self):
-        env = Env({c: (400, None, None) for c in COMBOS})
+    def test_15_all_invalid_leaves_file(self):
+        env = Env(ok([row(*c, pompeii=101) for c in COMBOS]))
         self.assertEqual(self.run_collect(env), 1)
         self.assertFalse(os.path.exists(self.data))
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
@@ -186,10 +184,10 @@ class MergeTests(RunBase):
         self.assertEqual(self.raw(), before)
 
     def test_12_unchanged_content_not_rewritten(self):
-        self.assertEqual(self.run_collect(Env(self.all_ok())), 0)
+        self.assertEqual(self.run_collect(Env()), 0)
         ino = os.stat(self.data).st_ino
         before = self.raw()
-        self.assertEqual(self.run_collect(Env(self.all_ok())), 0)
+        self.assertEqual(self.run_collect(Env()), 0)
         self.assertEqual(os.stat(self.data).st_ino, ino)
         self.assertEqual(self.raw(), before)
 
@@ -203,7 +201,7 @@ class MergeTests(RunBase):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
         before = self.raw()
         self.summary = os.path.join(self.dir.name, "no-such-dir", "summary.md")
-        self.assertEqual(self.run_collect(Env(self.all_ok())), 2)
+        self.assertEqual(self.run_collect(Env()), 2)
         self.assertEqual(self.raw(), before)
 
     def test_20_summary_same_as_data(self):
@@ -221,69 +219,89 @@ class MergeTests(RunBase):
             self.assertEqual(self.raw(), before)
 
 
-class BindingTests(RunBase):
-    def test_04_bad_binding(self):
-        good = binding()
+class ResultsFileTests(RunBase):
+    def test_04_bad_results_file(self):
+        rows = all_ok()
         cases = {
             "请求失败": (500, None, None),
+            "拒绝访问": (403, None, None),
+            "重定向": (302, None, None),
             "非对象": (200, None, None),
-            "空数组": (200, binding([]), None),
-            "不是数组": (200, binding(model_efforts="x"), None),
-            "缺 model": (200, binding(model_efforts=[{"effort": "low"}]), None),
-            "空 model": (200, binding(model_efforts=[{"model": "", "effort": "low"}]), None),
-            "空 effort": (200, binding(model_efforts=[{"model": "a", "effort": ""}]), None),
-            "元素非对象": (200, binding(model_efforts=["a"]), None),
-            "缺 enabled": (200, {k: v for k, v in good.items() if k != "enabled"}, None),
-            "enabled 为假": (200, binding(enabled=False), None),
-            "enabled 为字符串": (200, binding(enabled="true"), None),
-            "缺 verified": (200, {k: v for k, v in good.items() if k != "production_read_verified"}, None),
-            "verified 为 1": (200, binding(production_read_verified=1), None),
-            "全是六档外": (200, binding([("a", "turbo")]), None),
+            "缺 schema": (200, {"rows": rows}, None),
+            "schema 不同": (200, results(rows, schema="codex-three-task-results/2"), None),
+            "rows 为空": ok([]),
+            "rows 不是数组": (200, results("x"), None),
+            "元素非对象": ok(["a"]),
+            "缺 model": ok([{"effort": "low"}]),
+            "空 effort": ok([row("a", "")]),
+            "全是六档外": ok([row("a", "turbo")]),
         }
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
         before = self.raw()
         for name, resp in cases.items():
             with self.subTest(name):
-                env = Env(self.all_ok(), bind=resp)
+                env = Env(resp)
                 self.assertEqual(self.run_collect(env), 1)
                 self.assertEqual(self.raw(), before)
-                self.assertEqual(len(env.calls), 1 if resp[0] != 500 else 3)
-
-    def test_binding_dedup(self):
-        env = Env(self.all_ok(), bind=(200, binding(COMBOS + COMBOS[:2]), None))
-        self.assertEqual(self.run_collect(env), 0)
-        self.assertEqual(len(self.read_data()["scores"]), len(COMBOS))
-
-
-class ValidateTests(unittest.TestCase):
-    def test_08_scores(self):
-        for bad in (True, False, "116.2", -1, 150.01, float("nan"), float("inf"), [], {}):
-            with self.subTest(bad=bad):
-                self.assertFalse(collect.validate_cell({"model": "m", "effort": "low", "score": bad}, "m", "low")[0])
-        self.assertFalse(collect.validate_cell({"model": "m", "effort": "low"}, "m", "low")[0])
-        for good in (0, 0.0, 150, 116.2, None):
-            with self.subTest(good=good):
-                ok, score, _ = collect.validate_cell({"model": "m", "effort": "low", "score": good}, "m", "low")
-                self.assertTrue(ok)
-                self.assertEqual(score, good)
-
-    def test_10_echo_mismatch(self):
-        self.assertFalse(collect.validate_cell({"model": "x", "effort": "low", "score": 1}, "m", "low")[0])
-        self.assertFalse(collect.validate_cell({"model": "m", "effort": "high", "score": 1}, "m", "low")[0])
-        self.assertFalse(collect.validate_cell({"effort": "low", "score": 1}, "m", "low")[0])
-        self.assertFalse(collect.validate_cell(None, "m", "low")[0])
+                self.assertFalse(os.path.exists(self.summary))
+                self.assertEqual(len(env.calls), 3 if resp[0] == 500 else 1)
 
     def test_09_nan_literal(self):
-        body = b'{"model":"m","effort":"low","score":NaN}'
+        body = b'{"schema":"codex-three-task-results/1","rows":[],"x":NaN}'
         line = json.dumps({"status": 200, "retry_after": None,
                            "body_b64": base64.b64encode(body).decode()})
         proc = subprocess.CompletedProcess([], 0, stdout=(line + "\n").encode(), stderr=b"")
         with mock.patch.object(collect.subprocess, "run", return_value=proc):
             status, obj, _ = collect.fetch_json("/x", None, 5)
         self.assertEqual((status, obj), (200, None))
-        self.assertFalse(collect.validate_cell(obj, "m", "low")[0])
+        with self.assertRaises(ValueError):
+            collect.parse_results(obj)
         with self.assertRaises(ValueError):
             collect.loads_strict('{"a": Infinity}')
+
+    def test_round_timeout_leaves_file(self):
+        self.write_old(old_file({c: 1.0 for c in COMBOS}))
+        before = self.raw()
+        env = Env((503, None, None), cost=300)
+        self.assertEqual(self.run_collect(env), 1)
+        self.assertEqual(self.raw(), before)
+        self.assertTrue(all(timeout <= 30 for _, _, timeout in env.calls))
+
+
+class TotalScoreTests(unittest.TestCase):
+    def total(self, **kw):
+        return collect.total_score(row("m", "low", **kw))
+
+    def test_formula(self):
+        self.assertEqual(self.total(pompeii=78.57142857142857, pelican=55, candy=True),
+                         (True, 78.57142857142857 / 2 + 27.5 + 50, ""))
+        self.assertEqual(self.total(pompeii=100, pelican=100, candy=True), (True, 150, ""))
+        self.assertEqual(self.total(pompeii=0, pelican=0, candy=False), (True, 0, ""))
+        self.assertEqual(self.total(pompeii=40, pelican=60, candy=False), (True, 50, ""))
+
+    def test_pending_task_is_null(self):
+        for kw in ({"pompeii": None}, {"pelican": None}, {"candy": None}):
+            with self.subTest(**kw):
+                self.assertEqual(self.total(**kw), (True, None, ""))
+
+    def test_invalid_values(self):
+        for bad in (True, "50", -1, 100.01, float("nan"), float("inf"), [], {}):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.total(pompeii=bad)[0])
+                self.assertFalse(self.total(pelican=bad)[0])
+        for bad in ("true", 1, 0, []):
+            with self.subTest(candy=bad):
+                self.assertEqual(self.total(candy=bad), (False, None, "糖果结果无效"))
+
+    def test_missing_fields(self):
+        for task, key in (("pompeii", "score100"), ("pelican", "score"), ("candy", "correct")):
+            r = row("m", "low")
+            del r[task][key]
+            self.assertEqual(collect.total_score(r), (False, None, "缺少 %s.%s" % (task, key)))
+            r[task] = "x"
+            self.assertFalse(collect.total_score(r)[0])
+            del r[task]
+            self.assertFalse(collect.total_score(r)[0])
 
 
 class OldFileTests(RunBase):
@@ -320,7 +338,7 @@ class OldFileTests(RunBase):
         for text in ("{坏", "[]", '{"scores": 5}'):
             with open(self.data, "w", encoding="utf-8") as f:
                 f.write(text)
-            self.assertEqual(self.run_collect(Env(self.all_ok())), 0)
+            self.assertEqual(self.run_collect(Env()), 0)
             self.assertEqual(self.read_data()["updated_at"], NOW)
 
 
@@ -330,9 +348,12 @@ class ClientTests(unittest.TestCase):
         c.start()
         return c
 
+    def get(self, c):
+        return c.get(collect.RESULTS_PATH, None)
+
     def test_13_retry_after_429(self):
-        env = Env({("m", "low"): [(429, None, "7"), cell("m", "low", 1.0)]})
-        status, obj, _ = self.client(env).get(collect.CELL_PATH, {"model": "m", "effort": "low"})
+        env = Env([(429, None, "7"), ok(all_ok())])
+        status, obj, _ = self.get(self.client(env))
         self.assertEqual(status, 200)
         self.assertIn(7, env.sleeps)
         self.assertEqual(len(env.calls), 2)
@@ -340,70 +361,45 @@ class ClientTests(unittest.TestCase):
     def test_429_bad_retry_after(self):
         for value in (None, "Wed, 21 Oct 2026 07:28:00 GMT", "-5", "abc", ""):
             with self.subTest(value=value):
-                env = Env({("m", "low"): [(429, None, value), cell("m", "low", 1.0)]})
-                self.client(env).get(collect.CELL_PATH, {"model": "m", "effort": "low"})
+                env = Env([(429, None, value), ok(all_ok())])
+                self.get(self.client(env))
                 self.assertIn(30, env.sleeps)
-        env = Env({("m", "low"): [(429, None, "9999"), cell("m", "low", 1.0)]})
-        self.client(env).get(collect.CELL_PATH, {"model": "m", "effort": "low"})
+        env = Env([(429, None, "9999"), ok(all_ok())])
+        self.get(self.client(env))
         self.assertIn(120, env.sleeps)
 
     def test_retry_schedule(self):
         for status in (500, 502, 503, 504, 520, 527, collect.STATUS_NETWORK, collect.STATUS_TIMEOUT):
             with self.subTest(status=status):
-                env = Env({("m", "low"): (status, None, None)})
-                s, _, reason = self.client(env).get(collect.CELL_PATH, {"model": "m", "effort": "low"})
+                env = Env((status, None, None))
+                s, _, reason = self.get(self.client(env))
                 self.assertEqual(len(env.calls), 3)
                 self.assertEqual([x for x in env.sleeps if x >= 5], [5, 15])
                 self.assertNotEqual(s, 200)
 
     def test_no_retry(self):
-        for status in (302, 301, 400, 404, 405, 410, 422, 428, 501, collect.STATUS_CHILD):
+        for status in (302, 301, 400, 401, 403, 404, 405, 410, 422, 428, 501, collect.STATUS_CHILD):
             with self.subTest(status=status):
-                env = Env({("m", "low"): (status, None, None)})
-                self.client(env).get(collect.CELL_PATH, {"model": "m", "effort": "low"})
+                env = Env((status, None, None))
+                self.get(self.client(env))
                 self.assertEqual(len(env.calls), 1)
 
     def test_throttle_between_requests(self):
-        env = Env({("m", "low"): cell("m", "low", 1)})
+        env = Env()
         c = self.client(env)
-        c.get(collect.CELL_PATH, {"model": "m", "effort": "low"})
+        self.get(c)
         self.assertEqual(env.sleeps, [])
-        c.get(collect.CELL_PATH, {"model": "m", "effort": "low"})
+        self.get(c)
         self.assertEqual(env.sleeps, [1.5])
 
     def test_17_round_deadline_clips_wait(self):
-        env = Env({("m", "low"): (503, None, None)})
+        env = Env((503, None, None))
         c = self.client(env)
         env.t = 597
-        status, _, reason = c.get(collect.CELL_PATH, {"model": "m", "effort": "low"})
+        status, _, reason = self.get(c)
         self.assertEqual(env.sleeps, [3])
         self.assertEqual((status, reason), (None, "整轮超时"))
         self.assertEqual(len(env.calls), 1)
-
-    def test_17b_remaining_cells_marked_timeout(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        data = os.path.join(tmp.name, "radar.json")
-        summary = os.path.join(tmp.name, "s.md")
-        env = Env({c: cell(*c, 5.0) for c in COMBOS}, cost=200)
-        with mock.patch("sys.stderr"), mock.patch("sys.stdout"):
-            code = collect.run(data, summary, fetch=env.fetch, sleep=env.sleep,
-                               now=lambda: NOW, monotonic=env.mono)
-        self.assertEqual(code, 0)
-        text = read_text(summary)
-        self.assertIn("整轮超时", text)
-        self.assertLess(len(env.calls), 1 + len(COMBOS))
-        self.assertTrue(all(timeout <= 30 for _, _, timeout in env.calls))
-
-    def test_18_redirect_fails_without_retry(self):
-        env = Env({c: (302, None, None) for c in COMBOS})
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        with mock.patch("sys.stderr"), mock.patch("sys.stdout"):
-            code = collect.run(os.path.join(tmp.name, "r.json"), fetch=env.fetch, sleep=env.sleep,
-                               now=lambda: NOW, monotonic=env.mono)
-        self.assertEqual(code, 1)
-        self.assertEqual(len(env.calls), 1 + len(COMBOS))
 
     def test_21_bad_child_output(self):
         good = json.dumps({"status": 200, "retry_after": None, "body_b64": ""})
@@ -605,7 +601,6 @@ class ChildTests(LoopbackBase):
         c = client()
         c.start()
         self.assertEqual(c.get("/x", None)[0], 403)
-        self.assertTrue(c.denied)
         self.assertEqual(server.hits, 1)
 
         sleeps.clear()
@@ -641,9 +636,8 @@ class StdoutTests(RunBase):
             "sys.path.insert(0, %r)\n"
             "import collect\n"
             "def fetch(path, params, timeout):\n"
-            "    if path == collect.BINDING_PATH:\n"
-            "        return 200, {'enabled': True, 'production_read_verified': True, 'model_efforts': [{'model': 'm', 'effort': 'low'}]}, None\n"
-            "    return 200, {'model': 'm', 'effort': 'low', 'score': 42.0}, None\n"
+            "    return 200, {'schema': collect.RESULTS_SCHEMA, 'rows': [{'model': 'm', 'effort': 'low',\n"
+            "        'pompeii': {'score100': 84}, 'pelican': {'score': 0}, 'candy': {'correct': False}}]}, None\n"
             "sys.exit(collect.run(%r, None, fetch=fetch, sleep=lambda s: None, now=lambda: 'T', monotonic=time.monotonic))\n"
         ) % (os.path.join(ROOT, "scripts"), self.data)
         r, w = os.pipe()
