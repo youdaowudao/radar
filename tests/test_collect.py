@@ -18,17 +18,20 @@ import collect  # noqa: E402
 
 NOW = "2026-10-17T12:00:00Z"
 OLD_TIME = "2026-10-17T03:37:40Z"
-COMBOS = [("gpt-6-astra", "low"), ("gpt-6-astra", "high"),
+COMBOS = [("gpt-6.2-astra", "low"), ("gpt-6.2-sol", "high"),
           ("gpt-6-luna", "low"), ("gpt-6-luna", "medium")]
 
 
-def row(model, effort, pompeii=50.0, pelican=50.0, candy=True):
-    return {"model": model, "effort": effort, "pompeii": {"score100": pompeii},
+def row(model, effort, combined=50.0, pompeii=50.0, pelican=50.0, candy=True):
+    return {"model": model, "effort": effort, "combined": {"score": combined},
+            "pompeii": {"score100": pompeii},
             "pelican": {"score": pelican}, "candy": {"correct": candy}}
 
 
 def results(rows, **over):
-    obj = {"schema": collect.RESULTS_SCHEMA, "rows": rows}
+    obj = {"schema": "codex-four-task-results/1", "protocol": "codex-four-weighted-150-v2",
+           "task_weights": {"combined": 60, "pompeii": 45, "pelican": 22.5, "candy": 22.5},
+           "score_max": 150, "rows": rows}
     obj.update(over)
     return obj
 
@@ -37,9 +40,10 @@ def ok(rows):
     return 200, results(rows), None
 
 
-def all_ok(base=10.0):
-    """总分依次为 base、base+1……（只用庞贝分，鹈鹕 0、糖果答错）。"""
-    return [row(*c, pompeii=(base + i) * 2, pelican=0, candy=False) for i, c in enumerate(COMBOS)]
+def all_ok():
+    """总分依次为 6、9、12、15（仅秦始皇得分）。"""
+    return [row(*c, combined=10 + 5 * i, pompeii=0, pelican=0, candy=False)
+            for i, c in enumerate(COMBOS)]
 
 
 def read_text(path):
@@ -113,9 +117,9 @@ class MergeTests(RunBase):
         self.assertEqual(self.run_collect(env), 0)
         d = self.read_data()
         self.assertEqual(d["updated_at"], NOW)
-        self.assertEqual([s["score"] for s in d["scores"]], [10.0, 11.0, 12.0, 13.0])
+        self.assertEqual([s["score"] for s in d["scores"]], [6.0, 9.0, 12.0, 15.0])
         self.assertEqual([(s["model"], s["effort"]) for s in d["scores"]], COMBOS)
-        self.assertEqual([(p, q) for p, q, _ in env.calls], [(collect.RESULTS_PATH, None)])
+        self.assertEqual([(p, q) for p, q, _ in env.calls], [("/data/codex-four-task-results.json", None)])
 
     def test_02_one_invalid_row_keeps_old(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
@@ -124,10 +128,10 @@ class MergeTests(RunBase):
         self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         d = self.read_data()
         self.assertEqual(d["updated_at"], OLD_TIME)
-        self.assertEqual(self.scores(), {COMBOS[0]: 10.0, COMBOS[1]: 1.0, COMBOS[2]: 12.0, COMBOS[3]: 13.0})
+        self.assertEqual(self.scores(), {COMBOS[0]: 6.0, COMBOS[1]: 1.0, COMBOS[2]: 12.0, COMBOS[3]: 15.0})
         text = read_text(self.summary)
         self.assertTrue(text.startswith("数据: 更新智商雷达分数\n\n1. 本轮读取成功 3/4 格。\n"))
-        self.assertIn("2. 沿用旧值 1 格：gpt-6-astra/high（分项分数无效）。", text)
+        self.assertIn("2. 沿用旧值 1 格：gpt-6.2-sol/high（分项分数无效）。", text)
         self.assertIn("3. updated_at 未更新，仍为 " + OLD_TIME + "。", text)
 
     def test_03_new_combo_first_failure_is_null(self):
@@ -144,7 +148,7 @@ class MergeTests(RunBase):
         self.assertEqual(set(self.scores()), set(COMBOS[:3]))
 
     def test_06_unknown_effort_ignored(self):
-        rows = all_ok() + [row("gpt-6-astra", "turbo")]
+        rows = all_ok() + [row("gpt-6.2-astra", "turbo")]
         self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         self.assertEqual(set(self.scores()), set(COMBOS))
 
@@ -152,7 +156,7 @@ class MergeTests(RunBase):
         rows = all_ok() + [row(*COMBOS[0], pompeii=100, pelican=100)]
         self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         self.assertEqual(len(self.read_data()["scores"]), len(COMBOS))
-        self.assertEqual(self.scores()[COMBOS[0]], 10.0)
+        self.assertEqual(self.scores()[COMBOS[0]], 6.0)
 
     def test_11_empty_round(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
@@ -228,7 +232,11 @@ class ResultsFileTests(RunBase):
             "重定向": (302, None, None),
             "非对象": (200, None, None),
             "缺 schema": (200, {"rows": rows}, None),
-            "schema 不同": (200, results(rows, schema="codex-three-task-results/2"), None),
+            "旧版三题": (200, results(rows, schema="codex-three-task-results/1"), None),
+            "新版 schema": (200, results(rows, schema="codex-four-task-results/2"), None),
+            "protocol 不同": (200, results(rows, protocol="codex-four-weighted-150-v3"), None),
+            "权重不同": (200, results(rows, task_weights={"combined": 150}), None),
+            "满分不同": (200, results(rows, score_max=100), None),
             "rows 为空": ok([]),
             "rows 不是数组": (200, results("x"), None),
             "元素非对象": ok(["a"]),
@@ -247,7 +255,7 @@ class ResultsFileTests(RunBase):
                 self.assertEqual(len(env.calls), 3 if resp[0] == 500 else 1)
 
     def test_09_nan_literal(self):
-        body = b'{"schema":"codex-three-task-results/1","rows":[],"x":NaN}'
+        body = b'{"schema":"codex-four-task-results/1","rows":[],"x":NaN}'
         line = json.dumps({"status": 200, "retry_after": None,
                            "body_b64": base64.b64encode(body).decode()})
         proc = subprocess.CompletedProcess([], 0, stdout=(line + "\n").encode(), stderr=b"")
@@ -273,20 +281,23 @@ class TotalScoreTests(unittest.TestCase):
         return collect.total_score(row("m", "low", **kw))
 
     def test_formula(self):
-        self.assertEqual(self.total(pompeii=78.57142857142857, pelican=55, candy=True),
-                         (True, 78.57142857142857 / 2 + 27.5 + 50, ""))
-        self.assertEqual(self.total(pompeii=100, pelican=100, candy=True), (True, 150, ""))
-        self.assertEqual(self.total(pompeii=0, pelican=0, candy=False), (True, 0, ""))
-        self.assertEqual(self.total(pompeii=40, pelican=60, candy=False), (True, 50, ""))
+        self.assertEqual(self.total(combined=69, pompeii=100, pelican=99, candy=True),
+                         (True, 131.175, ""))
+        self.assertEqual(self.total(combined=86, pompeii=96, pelican=98, candy=True),
+                         (True, 139.35, ""))
+        self.assertEqual(self.total(combined=100, pompeii=100, pelican=100, candy=True), (True, 150, ""))
+        self.assertEqual(self.total(combined=0, pompeii=0, pelican=0, candy=False), (True, 0, ""))
+        self.assertEqual(self.total(combined=50, pompeii=40, pelican=60, candy=False), (True, 61.5, ""))
 
     def test_pending_task_is_null(self):
-        for kw in ({"pompeii": None}, {"pelican": None}, {"candy": None}):
+        for kw in ({"combined": None}, {"pompeii": None}, {"pelican": None}, {"candy": None}):
             with self.subTest(**kw):
                 self.assertEqual(self.total(**kw), (True, None, ""))
 
     def test_invalid_values(self):
         for bad in (True, "50", -1, 100.01, float("nan"), float("inf"), [], {}):
             with self.subTest(bad=bad):
+                self.assertFalse(self.total(combined=bad)[0])
                 self.assertFalse(self.total(pompeii=bad)[0])
                 self.assertFalse(self.total(pelican=bad)[0])
         for bad in ("true", 1, 0, []):
@@ -294,7 +305,8 @@ class TotalScoreTests(unittest.TestCase):
                 self.assertEqual(self.total(candy=bad), (False, None, "糖果结果无效"))
 
     def test_missing_fields(self):
-        for task, key in (("pompeii", "score100"), ("pelican", "score"), ("candy", "correct")):
+        for task, key in (("combined", "score"), ("pompeii", "score100"),
+                          ("pelican", "score"), ("candy", "correct")):
             r = row("m", "low")
             del r[task][key]
             self.assertEqual(collect.total_score(r), (False, None, "缺少 %s.%s" % (task, key)))
@@ -631,15 +643,15 @@ class ChildTests(LoopbackBase):
 
 class StdoutTests(RunBase):
     def test_closed_stdout_pipe_keeps_exit_zero(self):
+        payload = results([row("m", "low", combined=70, pompeii=0, pelican=0, candy=False)])
         code = (
             "import sys, time\n"
             "sys.path.insert(0, %r)\n"
             "import collect\n"
             "def fetch(path, params, timeout):\n"
-            "    return 200, {'schema': collect.RESULTS_SCHEMA, 'rows': [{'model': 'm', 'effort': 'low',\n"
-            "        'pompeii': {'score100': 84}, 'pelican': {'score': 0}, 'candy': {'correct': False}}]}, None\n"
+            "    return 200, %r, None\n"
             "sys.exit(collect.run(%r, None, fetch=fetch, sleep=lambda s: None, now=lambda: 'T', monotonic=time.monotonic))\n"
-        ) % (os.path.join(ROOT, "scripts"), self.data)
+        ) % (os.path.join(ROOT, "scripts"), payload, self.data)
         r, w = os.pipe()
         os.close(r)
         try:

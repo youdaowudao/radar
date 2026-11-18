@@ -1,7 +1,7 @@
 # 智商雷达 · 开发文档
 
-- 版本：v1.2，数据源切换为主站「降智雷达」三题总分
-- 日期：2026-10-27
+- 版本：v1.3，跟进主站「降智雷达」四题总分
+- 日期：2026-11-18
 - 原始 v1 评审：两位独立评审人共 5 轮，最终版本双方均「通过」；本次扩展另有离线测试。
 - 范围：**数据采集**与**展示页面**。部署方法见 `docs/DEPLOY.md`（单独文档）。
 
@@ -9,7 +9,7 @@
 
 ## 1. 目标与范围
 
-把 https://codexradar.com/ 主站「降智雷达」（`#stationmaster-round`）三题总分矩阵定期采集下来，保存为本地 JSON，用自己的静态页面按原站风格展示，嵌入宿主中转站的自定义菜单。访问者只访问我们的域名。
+把 https://codexradar.com/ 主站「降智雷达」（`#stationmaster-round`）总分矩阵定期采集下来，保存为本地 JSON，用自己的静态页面展示，嵌入宿主中转站的自定义菜单。访问者只访问我们的域名。
 
 **要做：**
 
@@ -29,23 +29,23 @@
 
 ---
 
-## 2. 数据来源（2026-10-27 实测核实）
+## 2. 数据来源（2026-11-18 实测核实）
 
 主站首页「降智雷达」区块由服务端直接渲染，数据来自一个公开静态文件。采集器每轮只请求这一个文件：
 
 | 用途 | 请求 | 说明 |
 |---|---|---|
-| 全部格子 | `GET https://codexradar.com/data/codex-three-task-results.json` | 只用 `schema` 与 `rows[]`；每行取 `model`、`effort`、`pompeii.score100`、`pelican.score`、`candy.correct` |
+| 全部格子 | `GET https://codexradar.com/data/codex-four-task-results.json` | 校验 `schema`、`protocol`、`task_weights` 和 `score_max`。每行读取 `model`、`effort`、`combined.score`、`pompeii.score100`、`pelican.score`、`candy.correct` |
 
 实测行为：
 
-- `schema` 当前为 `codex-three-task-results/1`；当日 7 个模型、40 组。Luna 系列没有 Ultra。
-- 文件里**没有总分**（`no_combined_score: true`），主站页面按下式合成，满分 150：
-  `总分 = pompeii.score100 / 2 + pelican.score / 2 + (candy.correct ? 50 : 0)`
-  2026-10-27 用此式计算全部 40 格，按 `toFixed(1)` 与首页显示逐格一致。
-- 文件按轮整体替换（`view_id` 带日期），不是实时滚动分数；两轮之间多次采集内容相同属正常。
+- 当前 `schema` 为 `codex-four-task-results/1`，`protocol` 为 `codex-four-weighted-150-v2`。本轮 10 个模型、58 个组合，GPT-6.2 Astra 和 GPT-6.2 Sol 均有六档；Luna 系列没有 Ultra。
+- 文件提供分项成绩。按首页公布的权重汇总，满分 150。秦始皇读取评审后的最终分 `combined.score`。
+  `总分 = combined.score × 0.60 + (pompeii.score100 / 100) × 45 + pelican.score × 0.225 + (candy.correct ? 22.5 : 0)`
+  2026-11-18 实测全部 58 格与首页总分数据逐格一致。
+- 文件按上游评测轮次整体替换（`round_id` 带日期），两轮之间多次采集内容相同属正常。页面更新时间仍是本项目最近一次完整采集时间。
 - **User-Agent 限制**：`Python-urllib/*` 会被 Cloudflare 以 `403 error 1010` 拒绝；真实浏览器 UA 正常。
-- 旧数据源 `/api/radar-bench-score`（64 题 `radar-bench-final64`）首页已不再展示、2026-10-23 后不再评分；首页折叠区「历史十题成绩（原值保留）」是冻结快照。**都不使用**。
+- 原版「雷达分」曾读 `/api/radar-bench-score`。v1.2 切换到「降智雷达」的 `/data/codex-three-task-results.json`，该三题文件停在 2026-10-27。v1.3 跟随同一区块的四题成绩，切换时整表刷新为同一轮数据。
 
 ---
 
@@ -144,7 +144,7 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 | 主机 | 固定 `https://codexradar.com`（代码常量，不从响应中读取任何地址） |
 | User-Agent | 真实桌面 Chrome UA，模块常量 `USER_AGENT`，例：`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36` |
 | 其他请求头 | `Accept: application/json, text/plain, */*`、`Accept-Language: zh-CN,zh;q=0.9`、`Accept-Encoding: gzip`（不声明 br，标准库无法解 br） |
-| 成绩文件 | `/data/codex-three-task-results.json`，无查询参数 |
+| 成绩文件 | `/data/codex-four-task-results.json`，无查询参数 |
 | 节奏 | 串行；相邻两次请求（含重试）至少间隔 1.5 秒 |
 | 超时 | 单次请求（DNS、连接、响应头、响应体全过程）硬上限 30 秒，由子进程超时强制保证；整轮上限 10 分钟。见 5.5「时限」 |
 | 响应体 | 接收的原始字节与解压后的字节各自上限 1 MiB，超出即失败；`Content-Encoding: gzip` 时解压，其他非 identity 编码按失败处理；必须是 JSON 对象 |
@@ -156,7 +156,7 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 ```
 1. 读取旧 radar.json → old（规则见下方「旧文件读取」）
 2. 请求成绩文件：
-   - 失败 / 非对象 / schema 不等于 codex-three-task-results/1 / rows 不是非空数组
+   - 失败 / 非对象 / schema、protocol、task_weights 或 score_max 不符合第 2 节 / rows 不是非空数组
      / 有元素不是对象，或 model、effort 不是非空字符串
      → 不写文件，退出码 1
    - 取 rows，按 (model, effort) 去重（保留第一条）；effort 不在六档内的组合丢弃并警告 → 本轮清单 combos
@@ -173,16 +173,16 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 
 顺序保证：**任何非 0 退出码，数据文件都没有被改动**；数据文件被替换之后不再有可能失败的步骤。
 
-**旧文件读取**：文件不存在、不是合法 JSON、顶层不是对象或 `scores` 不是数组 → 视为无旧数据（old 为空，`updated_at` 视为 `null`），打印警告。`scores` 中单条记录若 `model` 不是非空字符串、`effort` 不在六档内、`score` 不满足 5.4 第 3 条，或 `(model, effort)` 重复（保留第一条），该条视为不存在。旧 `updated_at` 不是 `…Z` 格式的有效时间则视为 `null`。
+**旧文件读取**：文件不存在、不是合法 JSON、顶层不是对象或 `scores` 不是数组 → 视为无旧数据（old 为空，`updated_at` 视为 `null`），打印警告。`scores` 中单条记录若 `model` 不是非空字符串、`effort` 不在六档内、`score` 不是 `null` 或 0–150 的有限数字，或 `(model, effort)` 重复（保留第一条），该条视为不存在。旧 `updated_at` 不是 `…Z` 格式的有效时间则视为 `null`。
 
 ### 5.4 单格合成（全部满足才算成功）
 
-1. 行内 `pompeii`、`pelican`、`candy` 都是对象，且分别含 `score100`、`score`、`correct` 键；缺任一 → 失败（原因「缺少 xxx.yyy」）。
-2. 三者有任一为 `null` → 成功，`score` 为 `null`（该档有题目尚未出结果）。
-3. 否则：`score100` 与 `score` 为 `int`/`float`（**排除 `bool`**），有限数，`0 ≤ 值 ≤ 100`；`correct` 为布尔值。不满足 → 失败（原因「分项分数无效」或「糖果结果无效」）。
+1. 行内 `combined`、`pompeii`、`pelican`、`candy` 都是对象，且分别含 `score`、`score100`、`score`、`correct` 键；缺任一 → 失败（原因「缺少 xxx.yyy」）。
+2. 四者有任一为 `null` → 成功，`score` 为 `null`（该档有题目尚未出结果）。
+3. 否则三个数字分项必须是 0–100 的有限数（排除布尔值），`correct` 必须是布尔值。校验失败时返回「分项分数无效」或「糖果结果无效」。
 4. 成功时按第 2 节公式得到 0–150 的总分。
 
-`schema` 必须完全一致：站方若改版本号，可能同时改了题目或权重，此时整轮失败、保留旧数据，等人工核对公式后再更新常量。其他字段不检查。
+成绩文件的 `schema`、`protocol`、`task_weights`、`score_max` 需符合第 2 节。任一不符时整轮失败、保留旧数据，待核对上游规则后更新。
 
 ### 5.5 重试与中止
 
@@ -279,7 +279,7 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 1. 全部成功 → 分数替换，`updated_at` 更新；每轮只请求一次成绩文件。
 2. 一行分项无效 → 该格沿用旧值，其余更新，`updated_at` 不变。
 3. 新组合首次失败 → `null`。
-4. 成绩文件请求失败 / 被拒 / 重定向 / 非对象 / schema 缺失或不同 / rows 为空或非数组 / 元素非对象或缺 model、effort → 文件不变，退出码 1。
+4. 成绩文件请求失败 / 被拒 / 重定向 / 非对象 / schema、protocol、权重或满分不符 / rows 为空或非数组 / 元素非对象或缺 model、effort → 文件不变，退出码 1。
 5. 清单删除某组合 → 输出中消失。
 6. 含六档以外的 effort → 被忽略；重复组合保留第一条。
 8. 总分合成：公式与边界（0、150）；任一分项为 `null` → 成功且为 `null`；分项为 `true`、字符串、负数、大于 100、NaN/Inf，或糖果结果非布尔，或缺字段 → 失败。
@@ -377,7 +377,7 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 ### 7.3 矩阵渲染规则
 
 - **列**：固定 `low, medium, high, xhigh, max, ultra`（从左到右）。表头显示大写 `LOW … ULTRA`。
-- **行（模型）**：只显示数据中出现的模型。顺序：先 `gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-sol, gpt-5.6-sol, gpt-6-luna, gpt-5.6-luna`，再 `gpt-5.6-terra, gpt-5.5`，其余未知模型按在 `scores` 中首次出现的顺序排在最后。
+- **行（模型）**：只显示数据中出现的模型。先显示 `gpt-6.2-astra, gpt-6.2-sol`，接着依次是 `gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-sol, gpt-5.6-sol, gpt-6-luna, gpt-5.6-luna, gpt-5.6-terra, gpt-5.5`。其余模型按在 `scores` 中首次出现的顺序排在最后。
 - **行头**：模型色小方块 + 原始 model id（`textContent` 渲染）。
 - **格子**：
   - 数据中有该组合且 `score` 为数字 → 卡片只含两样：大号分数 `score.toFixed(1)`，下方进度条，填充宽度 = `min(max(score,0),150)/150`。`0` 显示 `0.0`，进度条为空轨道。档位由表头标明，卡片内不再显示档位文字（原站卡片里的档位标签、题次角标、费用、耗时都不保留）。
@@ -385,10 +385,12 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
   - 数据中没有该组合（如 Luna 无 Ultra）→ 不画卡片，留空占位，列保持对齐。
 - 卡片 `aria-label`：`<model> <effort> <分数或 暂无数据>`。卡片不可点击。
 
-### 7.4 模型颜色（来自原站 `modelInfo`）
+### 7.4 模型颜色
 
 | model | 颜色 |
 |---|---|
+| gpt-6.2-astra | `#fb5c99`（本站） |
+| gpt-6.2-sol | `#4ade80`（本站） |
 | gpt-6-astra | `#f97316` |
 | gpt-6.1-sol | `#fde047` |
 | gpt-6.1-terra | `#5eead4`（取自原站社区体感区） |
@@ -512,7 +514,7 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 ## 10. 交付验收清单
 
 - [ ] `python3 -m unittest discover tests` 全部通过（离线）。
-- [ ] 本机实跑一次 `collect.py`：40/40 成功，`radar.json` 按 `toFixed(1)` 与主站「降智雷达」总分逐格一致。
+- [ ] 本机实跑一次 `collect.py`，读取成功格数与主站当前矩阵一致，并将 `radar.json` 与主站「降智雷达」总分数据逐格核对。
 - [ ] Actions 手动运行一次：成功并产生中文提交；无变化时不提交。
 - [ ] 线上页面读取到最新 `radar.json`，时间正确显示为北京时间。
 - [ ] 7.9 的视觉与交互验收全部通过。
@@ -524,7 +526,7 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 
 | 内容 | 位置 |
 |---|---|
-| 数据文件 | `/data/codex-three-task-results.json` |
+| 数据文件 | `/data/codex-four-task-results.json` |
 | 总分显示 | 首页 `#stationmaster-round` 的 `#cir-panel-total`（服务端渲染）；交互脚本 `/assets/codex-intelligence-ui.mjs` |
 | 旧版矩阵渲染、模型颜色（已不在首页） | `/assets/radar-bench-ui.mjs`（`modelInfo`） |
 | 卡片与主题样式 | `/assets/radar-bench-cards.css` |

@@ -190,7 +190,7 @@ body {
 <body>
 <header class="intro">
   <h1>智商雷达</h1>
-  <p>展示各模型在不同推理档位下的降智雷达总分（庞贝、鹈鹕、糖果三题各 50 分），满分 150，从左到右依次为 Low、Medium、High、XHigh、Max、Ultra 六档。</p>
+  <p>展示各模型在六个推理档位下的降智雷达总分，满分 150。秦始皇占 60 分、庞贝占 45 分、鹈鹕和糖果各占 22.5 分。</p>
   <p>数据来自社区提供的评测，具有一定的参考价值，但分数会有波动，仍可能存在误差，请结合实际使用情况判断。页面每天都会刷新，右上方的「更新于」为最近一次完整更新的时间（北京时间）。</p>
 </header>
 <main class="panel">
@@ -207,8 +207,10 @@ body {
   "use strict";
 
   var EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
-  var MODEL_ORDER = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-5.6-sol", "gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.5"];
+  var MODEL_ORDER = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-5.6-sol", "gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.5"];
   var MODEL_COLORS = {
+    "gpt-6.2-astra": "#fb5c99",
+    "gpt-6.2-sol": "#4ade80",
     "gpt-6-astra": "#f97316",
     "gpt-6.1-sol": "#fde047",
     "gpt-6.1-terra": "#5eead4",

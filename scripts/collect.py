@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""采集 codexradar.com 主站「降智雷达」三题总分矩阵，合并写入 JSON。仅用标准库。
+"""采集 codexradar.com 主站「降智雷达」四题总分矩阵，合并写入 JSON。仅用标准库。
 
 用法: python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 """
@@ -20,8 +20,9 @@ import urllib.request
 import zlib
 
 BASE = "https://codexradar.com"
-RESULTS_PATH = "/data/codex-three-task-results.json"
-RESULTS_SCHEMA = "codex-three-task-results/1"
+RESULTS_PATH = "/data/codex-four-task-results.json"
+RESULTS_SCHEMA = "codex-four-task-results/1"
+RESULTS_PROTOCOL = "codex-four-weighted-150-v2"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
@@ -34,9 +35,8 @@ HEADERS = {
 }
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 SCORE_MAX = 150
-# 总分 = 庞贝 score100 / 2 + 鹈鹕 score / 2 + 糖果答对 50，与主站页面显示一致
 TASK_MAX = 100
-CANDY_POINTS = 50
+TASK_WEIGHTS = {"combined": 60, "pompeii": 45, "pelican": 22.5, "candy": 22.5}
 MAX_BODY = 1 << 20
 MIN_INTERVAL = 1.5
 REQUEST_LIMIT = 30
@@ -304,19 +304,27 @@ def _task_value(row, task, key):
 def total_score(row):
     """5.4。返回 (是否成功, score, 失败原因)；任一题暂无结果时成功且 score 为 None。"""
     try:
+        combined = _task_value(row, "combined", "score")
         pompeii = _task_value(row, "pompeii", "score100")
         pelican = _task_value(row, "pelican", "score")
         candy = _task_value(row, "candy", "correct")
     except ValueError as e:
         return False, None, str(e)
-    if pompeii is None or pelican is None or candy is None:
+    if None in (combined, pompeii, pelican, candy):
         return True, None, ""
-    for v in (pompeii, pelican):
+    for v in (combined, pompeii, pelican):
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= TASK_MAX:
             return False, None, "分项分数无效"
     if not isinstance(candy, bool):
         return False, None, "糖果结果无效"
-    return True, pompeii / 2 + pelican / 2 + (CANDY_POINTS if candy else 0), ""
+    # 按主站顺序运算，避免浮点误差改变临界分数的显示结果。
+    score = (
+        combined * (TASK_WEIGHTS["combined"] / TASK_MAX)
+        + (pompeii / TASK_MAX) * TASK_WEIGHTS["pompeii"]
+        + pelican * (TASK_WEIGHTS["pelican"] / TASK_MAX)
+        + (TASK_WEIGHTS["candy"] if candy else 0)
+    )
+    return True, score, ""
 
 
 def parse_results(obj):
@@ -325,6 +333,10 @@ def parse_results(obj):
         raise ValueError("不是对象")
     if obj.get("schema") != RESULTS_SCHEMA:
         raise ValueError("schema 不是 " + RESULTS_SCHEMA)
+    if obj.get("protocol") != RESULTS_PROTOCOL:
+        raise ValueError("protocol 不是 " + RESULTS_PROTOCOL)
+    if obj.get("task_weights") != TASK_WEIGHTS or obj.get("score_max") != SCORE_MAX:
+        raise ValueError("分项权重或满分与预期不符")
     rows = obj.get("rows")
     if not isinstance(rows, list) or not rows:
         raise ValueError("rows 不是非空数组")
