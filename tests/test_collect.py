@@ -142,10 +142,36 @@ class MergeTests(RunBase):
         self.assertIsNone(self.scores()[COMBOS[3]])
         self.assertIn("首次失败留空 1 格：gpt-6-luna/medium（缺少 candy.correct）", read_text(self.summary))
 
-    def test_05_removed_combo_disappears(self):
-        self.write_old(old_file({c: 1.0 for c in COMBOS}))
-        self.assertEqual(self.run_collect(Env(ok(all_ok()[:3]))), 0)
+    def test_05_removed_combo_retains_last_score_until_a_new_score_arrives(self):
+        previous = old_file({c: 1.0 for c in COMBOS})
+        previous.update(protocol=collect.RESULTS_PROTOCOL, round_id="previous")
+        self.write_old(previous)
+        current = results(all_ok()[:3], round_id="current")
+        self.assertEqual(self.run_collect(Env((200, current, None))), 0)
         self.assertEqual(set(self.scores()), set(COMBOS[:3]))
+        retained = {**previous["scores"][-1], "updated_at": OLD_TIME, "protocol": collect.RESULTS_PROTOCOL}
+        self.assertEqual(self.read_data()["retained_scores"], [retained])
+
+        no_score = all_ok()
+        no_score[-1]["candy"]["correct"] = None
+        self.assertEqual(self.run_collect(Env((200, results(no_score, round_id="current"), None))), 0)
+        self.assertIsNone(self.scores()[COMBOS[-1]])
+        self.assertEqual(self.read_data()["retained_scores"], [retained])
+
+        self.assertEqual(self.run_collect(Env((200, results(all_ok(), round_id="current"), None))), 0)
+        self.assertEqual(self.scores()[COMBOS[-1]], 15)
+        self.assertNotIn("retained_scores", self.read_data())
+
+    def test_incomplete_new_round_leaves_previous_round_on_display(self):
+        previous = old_file({c: 1.0 for c in COMBOS})
+        previous.update(protocol=collect.RESULTS_PROTOCOL, round_id="previous")
+        self.write_old(previous)
+        before = self.raw()
+        rows = all_ok()[:3]
+        rows[0]["pompeii"]["score100"] = "invalid"
+        current = results(rows, round_id="current")
+        self.assertEqual(self.run_collect(Env((200, current, None))), 1)
+        self.assertEqual(self.raw(), before)
 
     def test_06_unknown_effort_ignored(self):
         rows = all_ok() + [row("gpt-6.2-astra", "turbo")]

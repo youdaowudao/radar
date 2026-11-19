@@ -260,7 +260,7 @@ class Client:
 # ---------------------------------------------------------------- 解析与校验
 
 def load_old(path):
-    """5.3「旧文件读取」。返回 {"updated_at": str|None, "scores": {(model, effort): score}}。"""
+    """5.3「旧文件读取」。分数按 (model, effort) 索引，并保留未更新格子的旧成绩。"""
     empty = {"updated_at": None, "scores": {}}
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -291,7 +291,21 @@ def load_old(path):
             datetime.datetime.strptime(updated_at, "%Y-%m-%dT%H:%M:%SZ")
         except ValueError:
             ok = False
-    return {"updated_at": updated_at if ok else None, "scores": scores}
+    old = {"updated_at": updated_at if ok else None, "scores": scores}
+    if isinstance(obj.get("protocol"), str) and obj["protocol"]:
+        old["protocol"] = obj["protocol"]
+    if isinstance(obj.get("round_id"), str) and obj["round_id"]:
+        old["round_id"] = obj["round_id"]
+    if isinstance(obj.get("retained_scores"), list):
+        retained = {}
+        for item in obj["retained_scores"]:
+            if not isinstance(item, dict):
+                continue
+            model, effort, score = item.get("model"), item.get("effort"), item.get("score")
+            if isinstance(model, str) and model and effort in EFFORTS and score is not None and valid_score(score):
+                retained.setdefault((model, effort), item)
+        old["retained_scores"] = retained
+    return old
 
 
 def _task_value(row, task, key):
@@ -367,7 +381,7 @@ def is_empty_round(old, combos, results):
     return any(v is not None for v in old["scores"].values())
 
 
-def merge(old, combos, results, now_iso):
+def merge(old, combos, results, now_iso, round_id=None):
     """5.6。返回可直接序列化的新数据对象。"""
     scores = []
     for combo in combos:
@@ -376,7 +390,24 @@ def merge(old, combos, results, now_iso):
             score = old["scores"].get(combo)
         scores.append({"model": combo[0], "effort": combo[1], "score": score})
     all_ok = all(results[c][0] for c in combos)
-    return {"updated_at": now_iso if all_ok else old["updated_at"], "scores": scores}
+    new = {"updated_at": now_iso if all_ok else old["updated_at"], "scores": scores,
+           "protocol": RESULTS_PROTOCOL}
+    round_id = round_id or old.get("round_id")
+    if round_id:
+        new["round_id"] = round_id
+    retained = old.get("retained_scores", {}).copy()
+    current = {(item["model"], item["effort"]) for item in scores if item["score"] is not None}
+    for (model, effort), score in old["scores"].items():
+        if score is not None and (model, effort) not in current:
+            retained[model, effort] = {
+                "model": model, "effort": effort, "score": score, "updated_at": old["updated_at"],
+                "protocol": old.get("protocol"),
+            }
+    for combo in current:
+        retained.pop(combo, None)
+    if retained:
+        new["retained_scores"] = list(retained.values())
+    return new
 
 
 def build_summary(old, combos, results, new):
@@ -475,7 +506,17 @@ def run(data_path, summary_path=None, fetch=fetch_json, sleep=time.sleep,
         print("错误: 全部格子返回空分数而旧数据有分数，疑似主站异常，文件未改动", file=sys.stderr)
         return 1
 
-    new = merge(old, combos, results, now())
+    round_id = obj.get("round_id")
+    if not isinstance(round_id, str) or not round_id:
+        round_id = None
+    old_round_id = old.get("round_id")
+    round_changed = old_round_id and round_id and old_round_id != round_id
+    protocol_changed = old.get("protocol") and old["protocol"] != RESULTS_PROTOCOL
+    if (round_changed or protocol_changed) and n_ok < len(combos):
+        print("错误: 新一轮成绩尚未完整，继续展示上一轮，文件未改动", file=sys.stderr)
+        return 1
+
+    new = merge(old, combos, results, now(), round_id)
     if summary_path:
         try:
             with open(summary_path, "w", encoding="utf-8") as f:

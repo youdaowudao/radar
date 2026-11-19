@@ -39,7 +39,7 @@
 
 实测行为：
 
-- 当前 `schema` 为 `codex-four-task-results/1`，`protocol` 为 `codex-four-weighted-150-v2`。本轮 10 个模型、58 个组合，GPT-6.2 Astra 和 GPT-6.2 Sol 均有六档；Luna 系列没有 Ultra。
+- 当前 `schema` 为 `codex-four-task-results/1`，`protocol` 为 `codex-four-weighted-150-v2`。上游每轮参测清单可能不同。2026-11-19 的发布覆盖 4 个模型、24 个组合，各模型均有六档。
 - 文件提供分项成绩。按首页公布的权重汇总，满分 150。秦始皇读取评审后的最终分 `combined.score`。
   `总分 = combined.score × 0.60 + (pompeii.score100 / 100) × 45 + pelican.score × 0.225 + (candy.correct ? 22.5 : 0)`
   2026-11-18 实测全部 58 格与首页总分数据逐格一致。
@@ -115,6 +115,8 @@ vercel.json             静态托管配置（内容见 DEPLOY.md）
 |---|---|---|
 | `updated_at` | 字符串（UTC，ISO 8601，秒级，`Z` 结尾）或 `null` | **本项目最近一次「全部格子都读取成功」的采集完成时间**，不是主站数据的生成时间。只要有一格失败，本轮就不更新它 |
 | `scores[]` | 数组 | 当前清单中的每个组合一条，顺序与成绩文件 `rows` 一致 |
+| `protocol`、`round_id` | 可选字符串 | 当前评分协议和上游评测轮次。采集读取到有效的轮次编号时记录 |
+| `retained_scores[]` | 可选数组 | 本轮缺少分数的组合各保留一条最近的历史数值，同时记录原评分协议及当时完整采集时间 |
 | `model` | 字符串 | 原始模型 id，原样保存、原样显示（如 `gpt-6-astra`） |
 | `effort` | 字符串 | 只会是 `low`/`medium`/`high`/`xhigh`/`max`/`ultra` 之一 |
 | `score` | 数字或 `null` | 按第 2 节公式合成的总分，不做四舍五入；`null` 表示暂无数据（页面显示 `—`，绝不显示 0） |
@@ -220,7 +222,8 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 | 失败 | 有 | **沿用旧值**（旧值是 `null` 就仍为 `null`） |
 | 失败 | 无（新组合首次失败） | `null` |
 
-- 旧文件里有、但本轮清单没有的组合：删除（模型列表跟随主站）。
+- 旧文件里有分数、但本轮缺席或返回空分的组合：在 `retained_scores` 保留最近的历史数值；重新取得数值后用新分数并移除历史标记。
+- 如果上游轮次或评分协议变更且有格子校验失败，保留上一份文件，等新一轮通过整轮校验再发布。
 - `updated_at`：combos 中每一格都成功 → 设为当前 UTC 时间；否则保持旧值（首次为 `null`）。（成绩文件失败、零成功、空数据保护三种情况在第 2、4 步已退出，不会走到合并。）
 
 由此：
@@ -270,7 +273,7 @@ def load_old(path) -> dict: ...                                            # 5.3
 def parse_results(obj) -> tuple[list[tuple[str, str]], dict]: ...          # 校验 + 去重 + 过滤六档 + 逐行合成
 def total_score(row) -> tuple[bool, float | None, str]: ...                # 5.4
 def is_empty_round(old: dict, combos, results) -> bool: ...                # 5.7
-def merge(old: dict, combos, results, now_iso) -> dict: ...                # 5.6
+def merge(old: dict, combos, results, now_iso, round_id=None) -> dict: ...   # 5.6
 def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=time.monotonic) -> int: ...
 ```
 
@@ -280,7 +283,7 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 2. 一行分项无效 → 该格沿用旧值，其余更新，`updated_at` 不变。
 3. 新组合首次失败 → `null`。
 4. 成绩文件请求失败 / 被拒 / 重定向 / 非对象 / schema、protocol、权重或满分不符 / rows 为空或非数组 / 元素非对象或缺 model、effort → 文件不变，退出码 1。
-5. 清单删除某组合 → 输出中消失。
+5. 清单移除某组合或暂缺分数 → 保留最近一次数字成绩；重新取得新分数后撤下保留记录。
 6. 含六档以外的 effort → 被忽略；重复组合保留第一条。
 8. 总分合成：公式与边界（0、150）；任一分项为 `null` → 成功且为 `null`；分项为 `true`、字符串、负数、大于 100、NaN/Inf，或糖果结果非布尔，或缺字段 → 失败。
 9. 响应 JSON 含 `NaN` 字面量 → 失败。
@@ -377,7 +380,8 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 ### 7.3 矩阵渲染规则
 
 - **列**：固定 `low, medium, high, xhigh, max, ultra`（从左到右）。表头显示大写 `LOW … ULTRA`。
-- **行（模型）**：只显示数据中出现的模型。先显示 `gpt-6.2-astra, gpt-6.2-sol`，接着依次是 `gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-sol, gpt-5.6-sol, gpt-6-luna, gpt-5.6-luna, gpt-5.6-terra, gpt-5.5`。其余模型按在 `scores` 中首次出现的顺序排在最后。
+- **行（模型）**：显示本轮模型及有同一评分协议历史成绩的模型。先显示 `gpt-6.2-astra, gpt-6.2-sol`，接着依次是 `gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-sol, gpt-5.6-sol, gpt-6-luna, gpt-5.6-luna, gpt-5.6-terra, gpt-5.5`。其余模型按在数据中首次出现的顺序排在最后。
+- 本轮数值优先。保留的历史格使用虚线边框，提示中显示历史采集时间。评分协议缺失或不同的历史格不进入这张表。
 - **行头**：模型色小方块 + 原始 model id（`textContent` 渲染）。
 - **格子**：
   - 数据中有该组合且 `score` 为数字 → 卡片只含两样：大号分数 `score.toFixed(1)`，下方进度条，填充宽度 = `min(max(score,0),150)/150`。`0` 显示 `0.0`，进度条为空轨道。档位由表头标明，卡片内不再显示档位文字（原站卡片里的档位标签、题次角标、费用、耗时都不保留）。

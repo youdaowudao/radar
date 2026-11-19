@@ -150,6 +150,8 @@ body {
   box-shadow: inset 0 2px 0 color-mix(in srgb, var(--c) 80%, transparent);
 }
 .card:hover { border-color: color-mix(in srgb, var(--c) 70%, var(--line)); }
+.card.is-retained { border-style: dashed; box-shadow: none; }
+.retained-note { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
 .score {
   font: 850 clamp(24px, 2.1vw, 30px)/1.05 ui-monospace, SFMono-Regular, Menlo, monospace;
   letter-spacing: -.03em;
@@ -190,7 +192,7 @@ body {
 <body>
 <header class="intro">
   <h1>智商雷达</h1>
-  <p>展示各模型在六个推理档位下的降智雷达总分，满分 150。秦始皇占 60 分、庞贝占 45 分、鹈鹕和糖果各占 22.5 分。</p>
+  <p>降智雷达四题加权总分，满分 150。秦始皇占 60 分、庞贝占 45 分、鹈鹕和糖果各占 22.5 分。</p>
   <p>数据来自社区提供的评测，具有一定的参考价值，但分数会有波动，仍可能存在误差，请结合实际使用情况判断。页面每天都会刷新，右上方的「更新于」为最近一次完整更新的时间（北京时间）。</p>
 </header>
 <main class="panel">
@@ -198,8 +200,9 @@ body {
     <span class="updated" id="updated" title="北京时间（UTC+8）">更新于 —</span>
     <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换深色/浅色主题"></button>
   </div>
+  <p class="retained-note" id="retained-note" hidden>虚线格为本轮未更新的成绩，显示上次分数。</p>
   <div class="scroll">
-    <div class="board" id="board" role="table"></div>
+    <div class="board" id="board" role="table" aria-label="模型推理档位成绩"></div>
   </div>
 </main>
 <script>
@@ -228,6 +231,7 @@ body {
   var board = document.getElementById("board");
   var updatedEl = document.getElementById("updated");
   var toggle = document.getElementById("theme-toggle");
+  var retainedNote = document.getElementById("retained-note");
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -258,9 +262,21 @@ body {
       cells.set(key, score);
       if (models.indexOf(s.model) < 0) models.push(s.model);
     });
+    var retained = new Map();
+    if (typeof obj.protocol === "string" && obj.protocol && Array.isArray(obj.retained_scores)) {
+      obj.retained_scores.forEach(function (s) {
+        if (!s || s.protocol !== obj.protocol || typeof s.model !== "string" || !s.model) return;
+        if (EFFORTS.indexOf(s.effort) < 0 || !Number.isFinite(s.score) || s.score < 0 || s.score > 150) return;
+        var key = s.model + "\n" + s.effort;
+        if (cells.get(key) != null) return;
+        cells.set(key, s.score);
+        retained.set(key, typeof s.updated_at === "string" && !isNaN(Date.parse(s.updated_at)) ? s.updated_at : null);
+        if (models.indexOf(s.model) < 0) models.push(s.model);
+      });
+    }
     var updated = null;
     if (typeof obj.updated_at === "string" && !isNaN(Date.parse(obj.updated_at))) updated = obj.updated_at;
-    return { cells: cells, models: models, updated: updated };
+    return { cells: cells, models: models, updated: updated, retained: retained };
   }
 
   function orderModels(models) {
@@ -286,10 +302,10 @@ body {
   // ---- 渲染 ----
   function pad(n) { return (n < 10 ? "0" : "") + n; }
 
-  function formatUpdated(iso) {
-    if (!iso) return "更新于 —";
+  function formatTime(iso) {
+    if (!iso) return "—";
     var d = new Date(Date.parse(iso) + 8 * 3600 * 1000);
-    return "更新于 " + d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) +
+    return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) +
       " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
   }
 
@@ -303,10 +319,17 @@ body {
     return svg;
   }
 
-  function card(model, effort, score, color) {
+  function card(model, effort, score, color, retainedAt) {
     var c = el("div", "card" + (score === null ? " is-missing" : ""));
     c.setAttribute("role", "cell");
-    c.setAttribute("aria-label", model + " " + effort + " " + (score === null ? "暂无数据" : score.toFixed(1)));
+    var label = model + " " + effort + " " + (score === null ? "暂无数据" : score.toFixed(1));
+    if (retainedAt !== undefined) {
+      var status = retainedAt ? "上次完整采集 " + formatTime(retainedAt) + "（北京时间）" : "上次成绩";
+      c.classList.add("is-retained");
+      c.title = status;
+      label += "，" + status;
+    }
+    c.setAttribute("aria-label", label);
     c.style.setProperty("--c", color);
     c.appendChild(el("div", "score", score === null ? "—" : score.toFixed(1)));
     c.appendChild(bar(score));
@@ -314,7 +337,8 @@ body {
   }
 
   function render(data) {
-    updatedEl.textContent = formatUpdated(data.updated);
+    updatedEl.textContent = "更新于 " + formatTime(data.updated);
+    retainedNote.hidden = !data.retained.size;
     var frag = document.createDocumentFragment();
     var head = el("div", "effort-head");
     head.setAttribute("role", "row");
@@ -342,7 +366,7 @@ body {
       EFFORTS.forEach(function (effort) {
         var key = model + "\n" + effort;
         if (data.cells.has(key)) {
-          row.appendChild(card(model, effort, data.cells.get(key), colors[model]));
+          row.appendChild(card(model, effort, data.cells.get(key), colors[model], data.retained.get(key)));
         } else {
           row.appendChild(el("div", "slot"));
         }
@@ -369,7 +393,7 @@ body {
       })
       .catch(function () {
         if (!rendered) {
-          render({ cells: new Map(), models: [], updated: null });
+          render({ cells: new Map(), models: [], updated: null, retained: new Map() });
           rendered = true;
         }
       });
