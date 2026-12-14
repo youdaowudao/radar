@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""采集 codexradar.com 主站「降智雷达」四题总分矩阵，合并写入 JSON。仅用标准库。
+"""采集 codexradar.com 主站「降智雷达」五题总分矩阵，合并写入 JSON。仅用标准库。
 
 用法: python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 """
@@ -18,26 +18,26 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from html.parser import HTMLParser
 
 BASE = "https://codexradar.com"
-RESULTS_PATH = "/data/codex-four-task-results.json"
-RESULTS_SCHEMA = "codex-four-task-results/1"
-RESULTS_PROTOCOL = "codex-four-weighted-150-v2"
+RESULTS_PATH = "/"
+RESULTS_PROTOCOL = "five-nailong-weighted-150-20261212"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 )
 HEADERS = {
     "User-Agent": USER_AGENT,
-    "Accept": "application/json, text/plain, */*",
+    "Accept": "text/html, application/json, */*",
     "Accept-Language": "zh-CN,zh;q=0.9",
     "Accept-Encoding": "gzip",
 }
-EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 SCORE_MAX = 150
-TASK_MAX = 100
-TASK_WEIGHTS = {"combined": 60, "pompeii": 45, "pelican": 22.5, "candy": 22.5}
+TASK_WEIGHTS = {"nailong": 90, "combined": 24, "pompeii": 18, "pelican": 9, "candy": 9}
 MAX_BODY = 1 << 20
+MAX_PAGE_BODY = 4 << 20
 MIN_INTERVAL = 1.5
 REQUEST_LIMIT = 30
 ROUND_LIMIT = 600
@@ -88,21 +88,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _read_limited(resp):
-    data = resp.read(MAX_BODY + 1)
-    if len(data) > MAX_BODY:
+def _read_limited(resp, max_body):
+    data = resp.read(max_body + 1)
+    if len(data) > max_body:
         raise ValueError("响应体过大")
     return data
 
 
-def _gunzip_limited(data):
-    """逐个 gzip member 解压，累计解压后大小不得超过 MAX_BODY。"""
+def _gunzip_limited(data, max_body):
+    """逐个 gzip member 解压，限制累计解压后的大小。"""
     out = b""
     rest = data
     while True:
         d = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        out += d.decompress(rest, MAX_BODY + 1 - len(out))
-        if len(out) > MAX_BODY or d.unconsumed_tail:
+        out += d.decompress(rest, max_body + 1 - len(out))
+        if len(out) > max_body or d.unconsumed_tail:
             raise ValueError("解压后响应体过大")
         if not d.eof:
             raise ValueError("gzip 数据不完整")
@@ -117,6 +117,7 @@ def fetch_one_child(url):
     if parts.scheme not in ("http", "https") or parts.hostname not in _ALLOWED_HOSTS:
         print(json.dumps({"error": "地址不允许"}))
         return 0
+    max_body = MAX_PAGE_BODY if parts.path == RESULTS_PATH else MAX_BODY
     opener = urllib.request.build_opener(_NoRedirect)
     req = urllib.request.Request(url, headers=HEADERS)
     try:
@@ -124,11 +125,11 @@ def fetch_one_child(url):
             with opener.open(req, timeout=10) as resp:
                 status = resp.status
                 retry_after = resp.headers.get("Retry-After")
-                body = _read_limited(resp)
+                body = _read_limited(resp, max_body)
                 encoding = (resp.headers.get("Content-Encoding") or "identity").strip().lower()
             if status == 200:
                 if encoding == "gzip":
-                    body = _gunzip_limited(body)
+                    body = _gunzip_limited(body, max_body)
                 elif encoding != "identity":
                     raise ValueError("不支持的编码 " + encoding)
         except urllib.error.HTTPError as e:
@@ -152,6 +153,27 @@ def fetch_one_child(url):
 
 
 # ---------------------------------------------------------------- 请求
+
+class ResultsPageParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_results = False
+        self.data = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            attrs = dict(attrs)
+            self.in_results = (attrs.get("id") == "codex-five-task-trend"
+                               and attrs.get("type") == "application/json")
+
+    def handle_data(self, data):
+        if self.in_results:
+            self.data.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.in_results = False
+
 
 def fetch_json(path, params, timeout):
     """父进程：起子进程发请求。返回 (状态码, JSON 对象或 None, Retry-After 原文或 None)。
@@ -189,7 +211,13 @@ def fetch_json(path, params, timeout):
     except (ValueError, KeyError, TypeError):
         return STATUS_CHILD, None, None
     try:
-        obj = loads_strict(raw.decode("utf-8"))
+        text = raw.decode("utf-8")
+        if path == RESULTS_PATH:
+            parser = ResultsPageParser()
+            parser.feed(text)
+            parser.close()
+            text = "".join(parser.data)
+        obj = loads_strict(text)
     except (ValueError, RecursionError):
         return 200, None, None
     return 200, (obj if isinstance(obj, dict) else None), None
@@ -308,67 +336,39 @@ def load_old(path):
     return old
 
 
-def _task_value(row, task, key):
-    part = row.get(task)
-    if not isinstance(part, dict) or key not in part:
-        raise ValueError("缺少 %s.%s" % (task, key))
-    return part[key]
-
-
-def total_score(row):
-    """5.4。返回 (是否成功, score, 失败原因)；任一题暂无结果时成功且 score 为 None。"""
-    try:
-        combined = _task_value(row, "combined", "score")
-        pompeii = _task_value(row, "pompeii", "score100")
-        pelican = _task_value(row, "pelican", "score")
-        candy = _task_value(row, "candy", "correct")
-    except ValueError as e:
-        return False, None, str(e)
-    if None in (combined, pompeii, pelican, candy):
-        return True, None, ""
-    for v in (combined, pompeii, pelican):
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= TASK_MAX:
-            return False, None, "分项分数无效"
-    if not isinstance(candy, bool):
-        return False, None, "糖果结果无效"
-    # 按主站顺序运算，避免浮点误差改变临界分数的显示结果。
-    score = (
-        combined * (TASK_WEIGHTS["combined"] / TASK_MAX)
-        + (pompeii / TASK_MAX) * TASK_WEIGHTS["pompeii"]
-        + pelican * (TASK_WEIGHTS["pelican"] / TASK_MAX)
-        + (TASK_WEIGHTS["candy"] if candy else 0)
-    )
-    return True, score, ""
-
-
 def parse_results(obj):
-    """校验成绩文件，返回 (combos, results)；整体不合格抛 ValueError。"""
+    """校验首页发布的成绩，返回 (combos, results)。"""
     if not isinstance(obj, dict):
-        raise ValueError("不是对象")
-    if obj.get("schema") != RESULTS_SCHEMA:
-        raise ValueError("schema 不是 " + RESULTS_SCHEMA)
+        raise ValueError("首页缺少五题成绩对象")
     if obj.get("protocol") != RESULTS_PROTOCOL:
         raise ValueError("protocol 不是 " + RESULTS_PROTOCOL)
-    if obj.get("task_weights") != TASK_WEIGHTS or obj.get("score_max") != SCORE_MAX:
-        raise ValueError("分项权重或满分与预期不符")
-    rows = obj.get("rows")
+    if obj.get("weights") != TASK_WEIGHTS:
+        raise ValueError("分项权重与预期不符")
+    if not isinstance(obj.get("round_id"), str) or not obj["round_id"].strip():
+        raise ValueError("缺少评测轮次")
+    rows = obj.get("points")
     if not isinstance(rows, list) or not rows:
-        raise ValueError("rows 不是非空数组")
+        raise ValueError("points 不是非空数组")
     combos, results = [], {}
     for row in rows:
         if not isinstance(row, dict):
-            raise ValueError("rows 元素不是对象")
+            raise ValueError("points 元素不是对象")
         model, effort = row.get("model"), row.get("effort")
         if not isinstance(model, str) or not model or not isinstance(effort, str) or not effort:
-            raise ValueError("rows 元素缺少 model 或 effort")
+            raise ValueError("points 元素缺少 model 或 effort")
         if effort not in EFFORTS:
-            print("警告: 丢弃六档以外的组合 %s/%s" % (_oneline(model), _oneline(effort)), file=sys.stderr)
+            print("警告: 丢弃不支持的档位 %s/%s" % (_oneline(model), _oneline(effort)), file=sys.stderr)
             continue
         combo = (model, effort)
         if combo in results:
             continue
         combos.append(combo)
-        results[combo] = total_score(row)
+        if "score150" not in row:
+            results[combo] = False, None, "缺少 score150"
+        elif not valid_score(row["score150"]):
+            results[combo] = False, None, "总分无效"
+        else:
+            results[combo] = True, row["score150"], ""
     if not combos:
         raise ValueError("清单为空")
     return combos, results
@@ -381,24 +381,29 @@ def is_empty_round(old, combos, results):
     return any(v is not None for v in old["scores"].values())
 
 
-def merge(old, combos, results, now_iso, round_id=None):
+def merge(old, combos, results, now_iso, round_id):
     """5.6。返回可直接序列化的新数据对象。"""
+    same_protocol = old.get("protocol") == RESULTS_PROTOCOL
+    old_scores = old["scores"] if same_protocol else {}
+    previous_models = dict.fromkeys(model for model, _ in old["scores"])
+    active_models = dict.fromkeys(model for model, _ in combos)
+    new_models = [model for model in active_models if model not in previous_models]
+    model_order = new_models + [model for model in previous_models if model in active_models]
+    position = {model: index for index, model in enumerate(model_order)}
     scores = []
-    for combo in combos:
+    for combo in sorted(combos, key=lambda combo: position[combo[0]]):
         ok, score, _ = results[combo]
         if not ok:
-            score = old["scores"].get(combo)
+            score = old_scores.get(combo)
         scores.append({"model": combo[0], "effort": combo[1], "score": score})
     all_ok = all(results[c][0] for c in combos)
     new = {"updated_at": now_iso if all_ok else old["updated_at"], "scores": scores,
-           "protocol": RESULTS_PROTOCOL}
-    round_id = round_id or old.get("round_id")
-    if round_id:
-        new["round_id"] = round_id
-    retained = old.get("retained_scores", {}).copy()
+           "protocol": RESULTS_PROTOCOL, "round_id": round_id}
+    retained = {combo: item for combo, item in old.get("retained_scores", {}).items()
+                if combo[0] in active_models and item.get("protocol") == RESULTS_PROTOCOL}
     current = {(item["model"], item["effort"]) for item in scores if item["score"] is not None}
-    for (model, effort), score in old["scores"].items():
-        if score is not None and (model, effort) not in current:
+    for (model, effort), score in old_scores.items():
+        if model in active_models and score is not None and (model, effort) not in current:
             retained[model, effort] = {
                 "model": model, "effort": effort, "score": score, "updated_at": old["updated_at"],
                 "protocol": old.get("protocol"),
@@ -506,12 +511,10 @@ def run(data_path, summary_path=None, fetch=fetch_json, sleep=time.sleep,
         print("错误: 全部格子返回空分数而旧数据有分数，疑似主站异常，文件未改动", file=sys.stderr)
         return 1
 
-    round_id = obj.get("round_id")
-    if not isinstance(round_id, str) or not round_id:
-        round_id = None
+    round_id = obj["round_id"]
     old_round_id = old.get("round_id")
     round_changed = old_round_id and round_id and old_round_id != round_id
-    protocol_changed = old.get("protocol") and old["protocol"] != RESULTS_PROTOCOL
+    protocol_changed = old["scores"] and old.get("protocol") != RESULTS_PROTOCOL
     if (round_changed or protocol_changed) and n_ok < len(combos):
         print("错误: 新一轮成绩尚未完整，继续展示上一轮，文件未改动", file=sys.stderr)
         return 1

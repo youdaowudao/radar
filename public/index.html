@@ -64,7 +64,8 @@ body {
   box-shadow: var(--panel-shadow);
 }
 @media (max-width: 600px) {
-  .panel { padding: 16px 14px; border-radius: 14px; }
+  body { padding: 12px; }
+  .panel { padding: 16px 10px; border-radius: 14px; }
 }
 
 .intro { max-width: 820px; margin: 0 auto 0 0; padding: 44px 8px 22px; }
@@ -101,11 +102,11 @@ body {
 .theme-toggle:hover { border-color: var(--soft); }
 
 .scroll { overflow-x: auto; }
-.board { min-width: 300px; container-type: inline-size; }
+.board { min-width: 328px; container-type: inline-size; }
 
 .effort-head, .row {
   display: grid;
-  grid-template-columns: minmax(150px, 180px) repeat(6, minmax(0, 1fr));
+  grid-template-columns: minmax(150px, 180px) repeat(7, minmax(0, 1fr));
   gap: 8px;
   align-items: center;
 }
@@ -174,8 +175,9 @@ body {
 :root[data-theme="light"] .swatch { background: color-mix(in srgb, var(--c) 75%, #0f172a); box-shadow: none; }
 
 @container (max-width: 959px) {
-  .effort-head, .row { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+  .effort-head, .row { grid-template-columns: repeat(6, minmax(0, 1fr)) minmax(60px, 1fr); gap: 6px; }
   .effort-head > :first-child { display: none; }
+  .effort-head > div { font-size: clamp(9px, 1.65cqi, 13px); letter-spacing: .02em; }
   .row-head { grid-column: 1 / -1; font-size: 15px; }
   .row { margin-bottom: 10px; }
   .card { padding: 8px 6px; }
@@ -183,16 +185,15 @@ body {
 }
 @container (max-width: 520px) {
   .effort-head, .row { gap: 4px; }
-  .effort-head > div { font-size: 10px; }
   .card { padding: 6px 3px 5px; border-radius: 8px; }
-  .score { font-size: 15px; }
+  .score { font-size: clamp(11px, 3cqi, 15px); }
 }
 </style>
 </head>
 <body>
 <header class="intro">
   <h1>智商雷达</h1>
-  <p>降智雷达四题加权总分，满分 150。秦始皇占 60 分、庞贝占 45 分、鹈鹕和糖果各占 22.5 分。</p>
+  <p>降智雷达五题加权总分，满分 150。奶龙占 90 分、秦始皇占 24 分、庞贝占 18 分、鹈鹕和糖果各占 9 分。</p>
   <p>数据来自社区提供的评测，具有一定的参考价值，但分数会有波动，仍可能存在误差，请结合实际使用情况判断。页面每天都会刷新，右上方的「更新于」为最近一次完整更新的时间（北京时间）。</p>
 </header>
 <main class="panel">
@@ -209,8 +210,7 @@ body {
 (function () {
   "use strict";
 
-  var EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
-  var MODEL_ORDER = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-5.6-sol", "gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.5"];
+  var EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
   var MODEL_COLORS = {
     "gpt-6.2-astra": "#fb5c99",
     "gpt-6.2-sol": "#4ade80",
@@ -218,11 +218,8 @@ body {
     "gpt-6.1-sol": "#fde047",
     "gpt-6.1-terra": "#5eead4",
     "gpt-6-sol": "#facc15",
-    "gpt-5.6-sol": "#eab308",
     "gpt-6-luna": "#a5b4fc",
-    "gpt-5.6-luna": "#c7d2e0",
-    "gpt-5.6-terra": "#60a5fa",
-    "gpt-5.5": "#00e5ff"
+    "gpt-5.6-luna": "#c7d2e0"
   };
   var EXTRA_COLORS = ["#f472b6", "#34d399", "#c084fc", "#fb7185", "#2dd4bf", "#a3e635"];
   var SVG_NS = "http://www.w3.org/2000/svg";
@@ -268,21 +265,14 @@ body {
         if (!s || s.protocol !== obj.protocol || typeof s.model !== "string" || !s.model) return;
         if (EFFORTS.indexOf(s.effort) < 0 || !Number.isFinite(s.score) || s.score < 0 || s.score > 150) return;
         var key = s.model + "\n" + s.effort;
-        if (cells.get(key) != null) return;
+        if (cells.get(key) !== null) return;
         cells.set(key, s.score);
         retained.set(key, typeof s.updated_at === "string" && !isNaN(Date.parse(s.updated_at)) ? s.updated_at : null);
-        if (models.indexOf(s.model) < 0) models.push(s.model);
       });
     }
     var updated = null;
     if (typeof obj.updated_at === "string" && !isNaN(Date.parse(obj.updated_at))) updated = obj.updated_at;
     return { cells: cells, models: models, updated: updated, retained: retained };
-  }
-
-  function orderModels(models) {
-    var known = MODEL_ORDER.filter(function (m) { return models.indexOf(m) >= 0; });
-    var unknown = models.filter(function (m) { return MODEL_ORDER.indexOf(m) < 0; });
-    return known.concat(unknown);
   }
 
   function colorMap(ordered) {
@@ -352,9 +342,8 @@ body {
     });
     frag.appendChild(head);
 
-    var ordered = orderModels(data.models);
-    var colors = colorMap(ordered);
-    ordered.forEach(function (model) {
+    var colors = colorMap(data.models);
+    data.models.forEach(function (model) {
       var row = el("div", "row");
       row.setAttribute("role", "row");
       var rh = el("div", "row-head");

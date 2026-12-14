@@ -1,7 +1,7 @@
 # 智商雷达 · 开发文档
 
-- 版本：v1.3，跟进主站「降智雷达」四题总分
-- 日期：2026-11-18
+- 版本：v1.4，跟进主站「降智雷达」五题总分
+- 日期：2026-12-14
 - 原始 v1 评审：两位独立评审人共 5 轮，最终版本双方均「通过」；本次扩展另有离线测试。
 - 范围：**数据采集**与**展示页面**。部署方法见 `docs/DEPLOY.md`（单独文档）。
 
@@ -14,7 +14,7 @@
 **要做：**
 
 - 每天 4 个固定计划点采集主站分数，存为 `public/radar.json`；每轮由独立 Worker 在计划后 20、40 分钟各检查一次，未完整更新时补触发。
-- 静态页面展示「模型 × 推理档位」矩阵：纵向模型，横向档位，顺序固定 `Low → Medium → High → XHigh → Max → Ultra`。
+- 静态页面展示「模型 × 推理档位」矩阵：纵向模型，横向档位，顺序固定 `Low → Medium → High → XHigh → Max → Ultra → Persistent`。
 - 每格只显示分数（一位小数）和 0–150 的进度条。
 - 深色（默认）与浅色两套主题，用户可切换。适配手机。
 - 单格成绩无效时沿用该格上次的分数，页面只通过「更新时间」不再前进来体现。
@@ -29,23 +29,15 @@
 
 ---
 
-## 2. 数据来源（2026-11-18 实测核实）
+## 2. 数据来源（2026-12-14 实测核实）
 
-主站首页「降智雷达」区块由服务端直接渲染，数据来自一个公开静态文件。采集器每轮只请求这一个文件：
+采集器每轮请求一次 [上游首页](https://codexradar.com/#stationmaster-round)，从 `<script id="codex-five-task-trend" type="application/json">` 读取五题正式榜。校验 `round_id`、`protocol` 和 `weights`，从 `points` 取每个模型和档位的 `score150`。
 
-| 用途 | 请求 | 说明 |
-|---|---|---|
-| 全部格子 | `GET https://codexradar.com/data/codex-four-task-results.json` | 校验 `schema`、`protocol`、`task_weights` 和 `score_max`。每行读取 `model`、`effort`、`combined.score`、`pompeii.score100`、`pelican.score`、`candy.correct` |
-
-实测行为：
-
-- 当前 `schema` 为 `codex-four-task-results/1`，`protocol` 为 `codex-four-weighted-150-v2`。上游每轮参测清单可能不同。2026-11-19 的发布覆盖 4 个模型、24 个组合，各模型均有六档。
-- 文件提供分项成绩。按首页公布的权重汇总，满分 150。秦始皇读取评审后的最终分 `combined.score`。
-  `总分 = combined.score × 0.60 + (pompeii.score100 / 100) × 45 + pelican.score × 0.225 + (candy.correct ? 22.5 : 0)`
-  2026-11-18 实测全部 58 格与首页总分数据逐格一致。
-- 文件按上游评测轮次整体替换（`round_id` 带日期），两轮之间多次采集内容相同属正常。页面更新时间仍是本项目最近一次完整采集时间。
-- **User-Agent 限制**：`Python-urllib/*` 会被 Cloudflare 以 `403 error 1010` 拒绝；真实浏览器 UA 正常。
-- 原版「雷达分」曾读 `/api/radar-bench-score`。v1.2 切换到「降智雷达」的 `/data/codex-three-task-results.json`，该三题文件停在 2026-10-27。v1.3 跟随同一区块的四题成绩，切换时整表刷新为同一轮数据。
+- 当前协议为 `five-nailong-weighted-150-20261212`。奶龙、秦始皇、庞贝、鹈鹕和糖果的权重分别为 90、24、18、9、9，满分 150。
+- 12 月 13 日的正式榜覆盖 9 个模型、53 个组合，GPT‑6.3 Astra 支持七档。参测清单和支持的档位可能随轮次变化。
+- 多次采集同一轮属正常。页面显示本项目最近一次完整采集时间。
+- 主站会拒绝部分客户端的默认 User-Agent。采集器继续使用现有 Chrome User-Agent。
+- v1.2 至 v1.3 先后使用三题和四题成绩。v1.4 读首页五题总分，旧协议的分数留在 Git 历史。此次变更详见[五题榜设计](UPSTREAM-FIVE-TASK-DESIGN.md)。
 
 ---
 
@@ -114,12 +106,12 @@ vercel.json             静态托管配置（内容见 DEPLOY.md）
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `updated_at` | 字符串（UTC，ISO 8601，秒级，`Z` 结尾）或 `null` | **本项目最近一次「全部格子都读取成功」的采集完成时间**，不是主站数据的生成时间。只要有一格失败，本轮就不更新它 |
-| `scores[]` | 数组 | 当前清单中的每个组合一条，顺序与成绩文件 `rows` 一致 |
-| `protocol`、`round_id` | 可选字符串 | 当前评分协议和上游评测轮次。采集读取到有效的轮次编号时记录 |
-| `retained_scores[]` | 可选数组 | 本轮缺少分数的组合各保留一条最近的历史数值，同时记录原评分协议及当时完整采集时间 |
+| `scores[]` | 数组 | 当前清单中的每个组合一条。新出现的模型在前，已有模型保持相对顺序 |
+| `protocol`、`round_id` | 字符串 | 当前评分协议和上游评测轮次。初始空数据可以省略 |
+| `retained_scores[]` | 可选数组 | 仍在榜模型的组合缺少分数时，可保留同协议最近的历史数值及当时完整采集时间 |
 | `model` | 字符串 | 原始模型 id，原样保存、原样显示（如 `gpt-6-astra`） |
-| `effort` | 字符串 | 只会是 `low`/`medium`/`high`/`xhigh`/`max`/`ultra` 之一 |
-| `score` | 数字或 `null` | 按第 2 节公式合成的总分，不做四舍五入；`null` 表示暂无数据（页面显示 `—`，绝不显示 0） |
+| `effort` | 字符串 | 只会是 `low`/`medium`/`high`/`xhigh`/`max`/`ultra`/`persistent` 之一 |
+| `score` | 数字或 `null` | 上游发布的 `score150` 原值；`null` 表示暂无数据（页面显示 `—`，绝不显示 0） |
 
 - `(model, effort)` 不重复。
 - 首次入库内容：`{"updated_at": null, "scores": []}`。
@@ -145,11 +137,11 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 |---|---|
 | 主机 | 固定 `https://codexradar.com`（代码常量，不从响应中读取任何地址） |
 | User-Agent | 真实桌面 Chrome UA，模块常量 `USER_AGENT`，例：`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36` |
-| 其他请求头 | `Accept: application/json, text/plain, */*`、`Accept-Language: zh-CN,zh;q=0.9`、`Accept-Encoding: gzip`（不声明 br，标准库无法解 br） |
-| 成绩文件 | `/data/codex-four-task-results.json`，无查询参数 |
+| 其他请求头 | `Accept: text/html, application/json, */*`、`Accept-Language: zh-CN,zh;q=0.9`、`Accept-Encoding: gzip`（不声明 br，标准库无法解 br） |
+| 成绩页 | 首页 `/`，无查询参数 |
 | 节奏 | 串行；相邻两次请求（含重试）至少间隔 1.5 秒 |
 | 超时 | 单次请求（DNS、连接、响应头、响应体全过程）硬上限 30 秒，由子进程超时强制保证；整轮上限 10 分钟。见 5.5「时限」 |
-| 响应体 | 接收的原始字节与解压后的字节各自上限 1 MiB，超出即失败；`Content-Encoding: gzip` 时解压，其他非 identity 编码按失败处理；必须是 JSON 对象 |
+| 响应体 | 首页接收字节和解压字节的上限各为 4 MiB，其他路径维持 1 MiB。支持 gzip 和 identity，从 HTML 提取五题成绩 JSON 对象 |
 | 重定向 | 不自动跟随（自定义 `HTTPRedirectHandler` 返回 `None`），任何 3xx 都按失败处理、不重试 |
 | JSON 解析 | `json.loads(..., parse_constant=拒绝)`，不接受 `NaN`/`Infinity` 字面量 |
 
@@ -157,13 +149,13 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 
 ```
 1. 读取旧 radar.json → old（规则见下方「旧文件读取」）
-2. 请求成绩文件：
-   - 失败 / 非对象 / schema、protocol、task_weights 或 score_max 不符合第 2 节 / rows 不是非空数组
+2. 请求首页并提取榜单：
+   - 失败 / 非对象 / round_id、protocol 或 weights 不符合第 2 节 / points 不是非空数组
      / 有元素不是对象，或 model、effort 不是非空字符串
      → 不写文件，退出码 1
-   - 取 rows，按 (model, effort) 去重（保留第一条）；effort 不在六档内的组合丢弃并警告 → 本轮清单 combos
+   - 取 points，按 (model, effort) 去重（保留第一条）。档位不受支持的组合丢弃并警告 → 本轮清单 combos
    - combos 为空 → 同上，退出码 1
-3. 对 combos 每一行按 5.4 合成总分，得到每格结果：成功(score) 或 失败(原因)
+3. 对 combos 每一行按 5.4 校验总分，得到每格结果：成功(score) 或 失败(原因)
 4. 整轮判定（先于合并）：
    - 成功格数为 0 → 不写文件，退出码 1
    - 触发空数据保护（5.7）→ 不写文件，退出码 1
@@ -175,16 +167,11 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 
 顺序保证：**任何非 0 退出码，数据文件都没有被改动**；数据文件被替换之后不再有可能失败的步骤。
 
-**旧文件读取**：文件不存在、不是合法 JSON、顶层不是对象或 `scores` 不是数组 → 视为无旧数据（old 为空，`updated_at` 视为 `null`），打印警告。`scores` 中单条记录若 `model` 不是非空字符串、`effort` 不在六档内、`score` 不是 `null` 或 0–150 的有限数字，或 `(model, effort)` 重复（保留第一条），该条视为不存在。旧 `updated_at` 不是 `…Z` 格式的有效时间则视为 `null`。
+**旧文件读取**：文件不存在、不是合法 JSON、顶层不是对象或 `scores` 不是数组 → 视为无旧数据（old 为空，`updated_at` 视为 `null`），打印警告。`scores` 中单条记录若 `model` 不是非空字符串、`effort` 不在七档内、`score` 不是 `null` 或 0–150 的有限数字，或 `(model, effort)` 重复（保留第一条），该条视为不存在。旧 `updated_at` 不是 `…Z` 格式的有效时间则视为 `null`。
 
-### 5.4 单格合成（全部满足才算成功）
+### 5.4 单格总分
 
-1. 行内 `combined`、`pompeii`、`pelican`、`candy` 都是对象，且分别含 `score`、`score100`、`score`、`correct` 键；缺任一 → 失败（原因「缺少 xxx.yyy」）。
-2. 四者有任一为 `null` → 成功，`score` 为 `null`（该档有题目尚未出结果）。
-3. 否则三个数字分项必须是 0–100 的有限数（排除布尔值），`correct` 必须是布尔值。校验失败时返回「分项分数无效」或「糖果结果无效」。
-4. 成功时按第 2 节公式得到 0–150 的总分。
-
-成绩文件的 `schema`、`protocol`、`task_weights`、`score_max` 需符合第 2 节。任一不符时整轮失败、保留旧数据，待核对上游规则后更新。
+读取 `score150`。字段值可以是 0–150 的有限数字或表示成绩待定的 `null`。缺少字段或值不合格时，该格记为失败。
 
 ### 5.5 重试与中止
 
@@ -203,7 +190,7 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 - 每次请求前：整轮剩余不足 1 秒就不再发请求，本轮失败（原因「整轮超时」）。
 - **每次 HTTP 请求都在子进程中执行**：父进程调用
   `subprocess.run([sys.executable, "-I", <collect.py 路径>, "--fetch-one", <完整 URL>], capture_output=True, timeout=min(30, 整轮剩余))`。
-  - 子进程只做一件事：按 5.2 发出请求（`urlopen` 的 `timeout=10`、不跟随重定向、读取时检查 1 MiB 上限、gzip 解压及解压后上限），然后向 stdout 输出**一行 JSON**：`{"status": 状态码, "retry_after": 原始头或 null, "body_b64": 响应体 base64}`；网络层异常则输出 `{"error": "描述"}`。
+  - 子进程按 5.2 发出请求，使用 `urlopen` 的 10 秒超时，限制接收和解压后的字节数，然后向 stdout 输出一行 JSON `{"status": 状态码, "retry_after": 原始头或 null, "body_b64": 响应体 base64}`。网络层异常输出 `{"error": "描述"}`。
   - **异常捕获顺序**：先 `except urllib.error.HTTPError as e`（它是 `URLError` 的子类，携带真实状态）——照常输出 `{"status": e.code, "retry_after": e.headers.get("Retry-After"), "body_b64": …}`（正文按同样上限读取，可为空）。不跟随重定向时 3xx 也以 `HTTPError` 出现，同样按此输出。之后才 `except (urllib.error.URLError, OSError)` 输出 `{"error": …}`。这样 401/403/429/5xx 的状态码不会丢失。
   - 父进程负责：解析这一行；**先按 `status` 分流**（5.5 表：401/403 中止、429 按 `retry_after`、5xx 重试、3xx 与其他 4xx 失败），只有 200 才 base64 解码、JSON 解析并做 5.4 校验；`{"error"}` 按「网络错误」处理。
   - 子进程超时 → `subprocess.run` 杀掉子进程并抛 `TimeoutExpired` → 请求失败（原因「响应超时」），按 5.5 表中「超时」一行处理（可重试则在剩余时间内重试）。
@@ -216,13 +203,14 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 
 对本轮清单 combos 中的每个组合：
 
-| 本轮结果 | 旧文件中有该组合 | 写入的 `score` |
+| 本轮结果 | 同协议旧文件中有该组合 | 写入的 `score` |
 |---|---|---|
 | 成功 | 任意 | 本轮返回值（数字或 `null`） |
 | 失败 | 有 | **沿用旧值**（旧值是 `null` 就仍为 `null`） |
 | 失败 | 无（新组合首次失败） | `null` |
 
-- 旧文件里有分数、但本轮缺席或返回空分的组合：在 `retained_scores` 保留最近的历史数值；重新取得数值后用新分数并移除历史标记。
+- 仅为本轮在榜模型保留同协议历史成绩。只有本轮包含该组合且返回空分时，页面才显示历史数值。
+- 将上一轮没有的模型排在最前面，同批新模型按上游出现顺序排列。已有模型保留相对顺序。
 - 如果上游轮次或评分协议变更且有格子校验失败，保留上一份文件，等新一轮通过整轮校验再发布。
 - `updated_at`：combos 中每一格都成功 → 设为当前 UTC 时间；否则保持旧值（首次为 `null`）。（成绩文件失败、零成功、空数据保护三种情况在第 2、4 步已退出，不会走到合并。）
 
@@ -264,34 +252,33 @@ python3 -I scripts/collect.py --data public/radar.json [--summary PATH]
 
 ```python
 USER_AGENT = "..."
-EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 SCORE_MAX = 150
 
 def fetch_one_child(url) -> int: ...                                       # --fetch-one 模式：子进程内发请求，打印一行 JSON
 def fetch_json(path, params, timeout) -> tuple[int, dict | None, str | None]: ...  # 父进程：起子进程并解析；返回 状态码, JSON, Retry-After
 def load_old(path) -> dict: ...                                            # 5.3「旧文件读取」
-def parse_results(obj) -> tuple[list[tuple[str, str]], dict]: ...          # 校验 + 去重 + 过滤六档 + 逐行合成
-def total_score(row) -> tuple[bool, float | None, str]: ...                # 5.4
+def parse_results(obj) -> tuple[list[tuple[str, str]], dict]: ...          # 校验轮次和权重、去重、读取总分
 def is_empty_round(old: dict, combos, results) -> bool: ...                # 5.7
-def merge(old: dict, combos, results, now_iso, round_id=None) -> dict: ...   # 5.6
+def merge(old: dict, combos, results, now_iso, round_id) -> dict: ...   # 5.6
 def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=time.monotonic) -> int: ...
 ```
 
 ### 5.10 单测 `tests/test_collect.py`（离线，注入假 fetch/sleep/now）
 
 1. 全部成功 → 分数替换，`updated_at` 更新；每轮只请求一次成绩文件。
-2. 一行分项无效 → 该格沿用旧值，其余更新，`updated_at` 不变。
+2. 一行总分无效 → 该格沿用旧值，其余更新，`updated_at` 不变。
 3. 新组合首次失败 → `null`。
-4. 成绩文件请求失败 / 被拒 / 重定向 / 非对象 / schema、protocol、权重或满分不符 / rows 为空或非数组 / 元素非对象或缺 model、effort → 文件不变，退出码 1。
-5. 清单移除某组合或暂缺分数 → 保留最近一次数字成绩；重新取得新分数后撤下保留记录。
-6. 含六档以外的 effort → 被忽略；重复组合保留第一条。
-8. 总分合成：公式与边界（0、150）；任一分项为 `null` → 成功且为 `null`；分项为 `true`、字符串、负数、大于 100、NaN/Inf，或糖果结果非布尔，或缺字段 → 失败。
+4. 成绩文件请求失败 / 被拒 / 重定向 / 非对象 / 轮次、协议或权重不符 / points 为空或非数组 / 元素非对象或缺 model、effort → 文件不变，退出码 1。
+5. 有效模型暂缺某档成绩时保留同协议旧分。整行不在榜时移除它的记录。
+6. 含七档以外的 effort → 被忽略；重复组合保留第一条。
+8. 校验总分的边界 0 和 150，保留原始精度，接受显式 `null`。缺字段或总分无效时该格失败。
 9. 响应 JSON 含 `NaN` 字面量 → 失败。
 11. 全部格子成功且全为 `null`、旧文件有数字 → 文件不变，退出码 1；一格成功为 `null`、其余失败 → 不触发保护，逐格合并（该格写 `null`，其余沿用旧值），退出码 0。
 15. 所有格子都失败（含首次运行、旧文件为空）→ 文件不变，退出码 1。
 16. 旧文件为非法 JSON、`scores` 非数组、含重复组合或非法分数 → 按「旧文件读取」规则处理，不崩溃。
 17. 整轮时限：注入假时钟，临近截止时等待被截短，返回「整轮超时」，文件不变。
-18. 返回 3xx → 失败，不跟随、不重试；响应体超过 1 MiB（压缩前或解压后）→ 失败。
+18. 返回 3xx → 失败，不跟随、不重试；响应体超出对应路径的上限（压缩前或解压后）→ 失败。
 19. 慢响应（测试内起本机回环 HTTP 服务：`socketserver` + 线程，手写原始响应字节）。以 `timeout=1` 调用 `fetch_json`，三种情况都断言**在 2 秒内**返回失败（「响应超时」）且子进程已结束：
     - 慢响应头：状态行之后每 0.2 秒发 1 字节头部；
     - 慢 chunked 分块头：`Transfer-Encoding: chunked`，分块长度行每 0.2 秒发 1 字节；
@@ -345,7 +332,7 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 <body>
   <header class="intro">                       标题区（面板上方，顶部留白避开宿主叠加的按钮）
     <h1>智商雷达</h1>
-    <p>说明 1：展示内容与六档顺序</p>
+    <p>说明 1：展示内容与七档顺序</p>
     <p>说明 2：数据来自社区、仅供参考、每天都会刷新、「更新于」含义</p>
   </header>
   <main class="panel">                         面板（原站同款渐变背景、圆角边框）
@@ -374,13 +361,13 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 - 首次：`fetch("radar.json", {cache: "no-cache"})`（相对路径，同源）。
 - 自动刷新只有一种：每 30 分钟重新读取一次，页面处于隐藏状态（`document.hidden`）时跳过该次。
 - 读取或解析失败：保留当前已渲染内容；首次就失败则显示空矩阵和 `更新于 —`。
-- 客户端校验：顶层是对象，`scores` 是数组；逐条检查 `model` 为非空字符串、`effort` 在六档内、`score` 为 `null` 或 0–150 有限数字，不合格的条目跳过；`updated_at` 不是可解析的时间串则当 `null`。
+- 客户端校验：顶层是对象，`scores` 是数组；逐条检查 `model` 为非空字符串、`effort` 在七档内、`score` 为 `null` 或 0–150 有限数字，不合格的条目跳过；`updated_at` 不是可解析的时间串则当 `null`。
 - 页面**不读取 URL 查询参数**。
 
 ### 7.3 矩阵渲染规则
 
-- **列**：固定 `low, medium, high, xhigh, max, ultra`（从左到右）。表头显示大写 `LOW … ULTRA`。
-- **行（模型）**：显示本轮模型及有同一评分协议历史成绩的模型。先显示 `gpt-6.2-astra, gpt-6.2-sol`，接着依次是 `gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-sol, gpt-5.6-sol, gpt-6-luna, gpt-5.6-luna, gpt-5.6-terra, gpt-5.5`。其余模型按在数据中首次出现的顺序排在最后。
+- **列**：固定 `low, medium, high, xhigh, max, ultra, persistent`（从左到右）。表头显示大写 `LOW … PERSISTENT`。
+- **行（模型）**：按 `scores` 的模型顺序渲染本轮榜单。缺席模型的历史记录不会产生新行。
 - 本轮数值优先。保留的历史格使用虚线边框，提示中显示历史采集时间。评分协议缺失或不同的历史格不进入这张表。
 - **行头**：模型色小方块 + 原始 model id（`textContent` 渲染）。
 - **格子**：
@@ -399,11 +386,8 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 | gpt-6.1-sol | `#fde047` |
 | gpt-6.1-terra | `#5eead4`（取自原站社区体感区） |
 | gpt-6-sol | `#facc15` |
-| gpt-5.6-sol | `#eab308` |
 | gpt-6-luna | `#a5b4fc` |
 | gpt-5.6-luna | `#c7d2e0` |
-| gpt-5.6-terra | `#60a5fa` |
-| gpt-5.5 | `#00e5ff` |
 | 未知模型 | 依次取 `#f472b6`、`#34d399`、`#c084fc`、`#fb7185`、`#2dd4bf`、`#a3e635`，循环使用 |
 
 ### 7.5 视觉规范（取自原站 `radar-bench-cards.css`）
@@ -455,14 +439,14 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
 
 ### 7.6 响应式（按矩阵容器宽度，`container-type: inline-size`）
 
-与原站的差异：原站在 521–959px 宽度下改成每行 3 张卡片，会把横向六档拆成两行。**本项目在所有宽度下都保持 6 列**。
+矩阵在所有宽度下保持七档对齐，窄屏为 Persistent 表头预留最小宽度。
 
 | 容器宽度 | 布局 |
 |---|---|
-| ≥ 960px | `grid-template-columns: minmax(150px,180px) repeat(6, minmax(0,1fr))`；行头在第一列；表头首列留空；卡片为分数 + 进度条；间距 8px |
-| 521–959px | 行头独占一行（`grid-column: 1 / -1`），下方 6 列卡片；表头 6 列（无首列空白）；分数 20px，内边距 8px 6px；间距 6px |
-| 300–520px | 同上，紧凑：分数 15px，内边距 6px 3px 5px，圆角 8px，间距 4px，表头 10px（原站手机布局） |
-| < 300px | 矩阵最小宽度 300px，外层横向滚动 |
+| ≥ 960px | `grid-template-columns: minmax(150px,180px) repeat(7, minmax(0,1fr))`；行头在第一列；表头首列留空；卡片为分数 + 进度条；间距 8px |
+| 521–959px | 行头独占一行（`grid-column: 1 / -1`），下方 7 列卡片；表头 7 列（无首列空白）；分数 20px，内边距 8px 6px；间距 6px |
+| 328–520px | 分数 11–15px，内边距 6px 3px 5px，圆角 8px，间距 4px |
+| < 328px | 矩阵最小宽度 328px，外层横向滚动 |
 
 ### 7.7 主题切换
 
@@ -488,11 +472,11 @@ def run(data_path, fetch=fetch_json, sleep=time.sleep, now=utc_now, monotonic=ti
   - `unknown-model.json`：含未知模型、缺若干组合。
   - `empty.json`：`{"updated_at": null, "scores": []}`。
 - 验收要点：
-  1. 深色下与原站截图对照：行顺序、颜色、卡片、进度条、刻度线一致；列顺序为 Low→Ultra。
+  1. 深色下与原站截图对照：行顺序、颜色、卡片、进度条、刻度线一致；列顺序为 Low→Persistent，新入榜模型在最前面。
   2. Luna 两行 Ultra 位置空白且其他列对齐。
   3. `null` 显示 `—` 与虚线轨道；`0` 显示 `0.0`。
   4. 浅色主题下黄色、灰色模型分数清晰可读。
-  5. 宽度 1280、800、390、280px 下均为 6 列（280px 横向滚动）。
+  5. 宽度 1280、800、390、280px 下均为 7 列（280px 横向滚动）。
   6. 刷新后主题保持；禁用 localStorage 时仍可切换。
   7. 开发者工具 Network 中只有 `index.html` 与 `radar.json` 两个请求。
 

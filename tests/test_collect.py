@@ -22,16 +22,14 @@ COMBOS = [("gpt-6.2-astra", "low"), ("gpt-6.2-sol", "high"),
           ("gpt-6-luna", "low"), ("gpt-6-luna", "medium")]
 
 
-def row(model, effort, combined=50.0, pompeii=50.0, pelican=50.0, candy=True):
-    return {"model": model, "effort": effort, "combined": {"score": combined},
-            "pompeii": {"score100": pompeii},
-            "pelican": {"score": pelican}, "candy": {"correct": candy}}
+def row(model, effort, score=120.0):
+    return {"model": model, "effort": effort, "score150": score}
 
 
 def results(rows, **over):
-    obj = {"schema": "codex-four-task-results/1", "protocol": "codex-four-weighted-150-v2",
-           "task_weights": {"combined": 60, "pompeii": 45, "pelican": 22.5, "candy": 22.5},
-           "score_max": 150, "rows": rows}
+    obj = {"protocol": "five-nailong-weighted-150-20261212", "round_id": "current",
+           "weights": {"nailong": 90, "combined": 24, "pompeii": 18, "pelican": 9, "candy": 9},
+           "points": rows}
     obj.update(over)
     return obj
 
@@ -41,9 +39,7 @@ def ok(rows):
 
 
 def all_ok():
-    """总分依次为 6、9、12、15（仅秦始皇得分）。"""
-    return [row(*c, combined=10 + 5 * i, pompeii=0, pelican=0, candy=False)
-            for i, c in enumerate(COMBOS)]
+    return [row(*c, score=6 + 3 * i) for i, c in enumerate(COMBOS)]
 
 
 def read_text(path):
@@ -52,7 +48,7 @@ def read_text(path):
 
 
 def old_file(scores, updated_at=OLD_TIME):
-    return {"updated_at": updated_at,
+    return {"updated_at": updated_at, "protocol": collect.RESULTS_PROTOCOL,
             "scores": [{"model": m, "effort": e, "score": s} for (m, e), s in scores.items()]}
 
 
@@ -119,28 +115,28 @@ class MergeTests(RunBase):
         self.assertEqual(d["updated_at"], NOW)
         self.assertEqual([s["score"] for s in d["scores"]], [6.0, 9.0, 12.0, 15.0])
         self.assertEqual([(s["model"], s["effort"]) for s in d["scores"]], COMBOS)
-        self.assertEqual([(p, q) for p, q, _ in env.calls], [("/data/codex-four-task-results.json", None)])
+        self.assertEqual([(p, q) for p, q, _ in env.calls], [("/", None)])
 
     def test_02_one_invalid_row_keeps_old(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
         rows = all_ok()
-        rows[1]["pompeii"]["score100"] = "x"
+        rows[1]["score150"] = "x"
         self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         d = self.read_data()
         self.assertEqual(d["updated_at"], OLD_TIME)
         self.assertEqual(self.scores(), {COMBOS[0]: 6.0, COMBOS[1]: 1.0, COMBOS[2]: 12.0, COMBOS[3]: 15.0})
         text = read_text(self.summary)
         self.assertTrue(text.startswith("数据: 更新智商雷达分数\n\n1. 本轮读取成功 3/4 格。\n"))
-        self.assertIn("2. 沿用旧值 1 格：gpt-6.2-sol/high（分项分数无效）。", text)
+        self.assertIn("2. 沿用旧值 1 格：gpt-6.2-sol/high（总分无效）。", text)
         self.assertIn("3. updated_at 未更新，仍为 " + OLD_TIME + "。", text)
 
     def test_03_new_combo_first_failure_is_null(self):
         self.write_old(old_file({COMBOS[0]: 1.0}))
         rows = all_ok()
-        del rows[3]["candy"]
+        del rows[3]["score150"]
         self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         self.assertIsNone(self.scores()[COMBOS[3]])
-        self.assertIn("首次失败留空 1 格：gpt-6-luna/medium（缺少 candy.correct）", read_text(self.summary))
+        self.assertIn("首次失败留空 1 格：gpt-6-luna/medium（缺少 score150）", read_text(self.summary))
 
     def test_05_removed_combo_retains_last_score_until_a_new_score_arrives(self):
         previous = old_file({c: 1.0 for c in COMBOS})
@@ -153,7 +149,7 @@ class MergeTests(RunBase):
         self.assertEqual(self.read_data()["retained_scores"], [retained])
 
         no_score = all_ok()
-        no_score[-1]["candy"]["correct"] = None
+        no_score[-1]["score150"] = None
         self.assertEqual(self.run_collect(Env((200, results(no_score, round_id="current"), None))), 0)
         self.assertIsNone(self.scores()[COMBOS[-1]])
         self.assertEqual(self.read_data()["retained_scores"], [retained])
@@ -162,13 +158,42 @@ class MergeTests(RunBase):
         self.assertEqual(self.scores()[COMBOS[-1]], 15)
         self.assertNotIn("retained_scores", self.read_data())
 
+    def test_new_models_stay_first_and_unlisted_models_disappear(self):
+        removed = ("gpt-5.6-sol", "low")
+        previous = old_file({**dict.fromkeys(COMBOS, 1.0), removed: 42})
+        previous["retained_scores"] = [{**previous["scores"][-1], "protocol": collect.RESULTS_PROTOCOL}]
+        self.write_old(previous)
+        new = ("gpt-6.3-astra", "persistent")
+        rows = list(reversed(all_ok())) + [row(*new, score=138.93)]
+
+        for _ in range(2):
+            self.assertEqual(self.run_collect(Env(ok(rows))), 0)
+            self.assertEqual(list(dict.fromkeys(model for model, _ in self.scores())),
+                             [new[0], *dict.fromkeys(model for model, _ in COMBOS)])
+            self.assertEqual(self.scores()[new], 138.93)
+            self.assertNotIn(removed, self.scores())
+            self.assertNotIn("retained_scores", self.read_data())
+
+    def test_protocol_switch_preserves_model_order_without_old_scores(self):
+        previous = old_file(dict.fromkeys(COMBOS, 42))
+        previous.update(protocol="codex-four-weighted-150-v2", round_id="four")
+        self.write_old(previous)
+        rows = list(reversed(all_ok()))
+        rows[0]["score150"] = None
+
+        self.assertEqual(self.run_collect(Env(ok(rows))), 0)
+        self.assertEqual(list(dict.fromkeys(model for model, _ in self.scores())),
+                         list(dict.fromkeys(model for model, _ in COMBOS)))
+        self.assertIsNone(self.scores()[COMBOS[-1]])
+        self.assertNotIn("retained_scores", self.read_data())
+
     def test_incomplete_new_round_leaves_previous_round_on_display(self):
         previous = old_file({c: 1.0 for c in COMBOS})
         previous.update(protocol=collect.RESULTS_PROTOCOL, round_id="previous")
         self.write_old(previous)
         before = self.raw()
         rows = all_ok()[:3]
-        rows[0]["pompeii"]["score100"] = "invalid"
+        rows[0]["score150"] = "invalid"
         current = results(rows, round_id="current")
         self.assertEqual(self.run_collect(Env((200, current, None))), 1)
         self.assertEqual(self.raw(), before)
@@ -179,7 +204,7 @@ class MergeTests(RunBase):
         self.assertEqual(set(self.scores()), set(COMBOS))
 
     def test_dedup_keeps_first(self):
-        rows = all_ok() + [row(*COMBOS[0], pompeii=100, pelican=100)]
+        rows = all_ok() + [row(*COMBOS[0], score=140)]
         self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         self.assertEqual(len(self.read_data()["scores"]), len(COMBOS))
         self.assertEqual(self.scores()[COMBOS[0]], 6.0)
@@ -187,25 +212,25 @@ class MergeTests(RunBase):
     def test_11_empty_round(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
         before = self.raw()
-        env = Env(ok([row(*c, candy=None) for c in COMBOS]))
+        env = Env(ok([row(*c, score=None) for c in COMBOS]))
         self.assertEqual(self.run_collect(env), 1)
         self.assertEqual(self.raw(), before)
         self.assertFalse(os.path.exists(self.summary))
 
     def test_11b_empty_round_without_old_numbers_writes(self):
-        self.assertEqual(self.run_collect(Env(ok([row(*c, pompeii=None) for c in COMBOS]))), 0)
+        self.assertEqual(self.run_collect(Env(ok([row(*c, score=None) for c in COMBOS]))), 0)
         self.assertEqual(set(self.scores().values()), {None})
 
     def test_11c_single_null_does_not_trigger_protection(self):
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
-        rows = [row(*c, pelican=-1) for c in COMBOS]
-        rows[0] = row(*COMBOS[0], pelican=None)
+        rows = [row(*c, score=-1) for c in COMBOS]
+        rows[0] = row(*COMBOS[0], score=None)
         self.assertEqual(self.run_collect(Env(ok(rows))), 0)
         self.assertEqual(self.scores(), {COMBOS[0]: None, COMBOS[1]: 1.0, COMBOS[2]: 1.0, COMBOS[3]: 1.0})
         self.assertEqual(self.read_data()["updated_at"], OLD_TIME)
 
     def test_15_all_invalid_leaves_file(self):
-        env = Env(ok([row(*c, pompeii=101) for c in COMBOS]))
+        env = Env(ok([row(*c, score=151) for c in COMBOS]))
         self.assertEqual(self.run_collect(env), 1)
         self.assertFalse(os.path.exists(self.data))
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
@@ -257,18 +282,16 @@ class ResultsFileTests(RunBase):
             "拒绝访问": (403, None, None),
             "重定向": (302, None, None),
             "非对象": (200, None, None),
-            "缺 schema": (200, {"rows": rows}, None),
-            "旧版三题": (200, results(rows, schema="codex-three-task-results/1"), None),
-            "新版 schema": (200, results(rows, schema="codex-four-task-results/2"), None),
-            "protocol 不同": (200, results(rows, protocol="codex-four-weighted-150-v3"), None),
-            "权重不同": (200, results(rows, task_weights={"combined": 150}), None),
-            "满分不同": (200, results(rows, score_max=100), None),
-            "rows 为空": ok([]),
-            "rows 不是数组": (200, results("x"), None),
+            "缺协议": (200, {"points": rows}, None),
+            "protocol 不同": (200, results(rows, protocol="codex-four-weighted-150-v2"), None),
+            "权重不同": (200, results(rows, weights={"combined": 150}), None),
+            "缺轮次": (200, results(rows, round_id=""), None),
+            "points 为空": ok([]),
+            "points 不是数组": (200, results("x"), None),
             "元素非对象": ok(["a"]),
             "缺 model": ok([{"effort": "low"}]),
             "空 effort": ok([row("a", "")]),
-            "全是六档外": ok([row("a", "turbo")]),
+            "全是不支持的档位": ok([row("a", "turbo")]),
         }
         self.write_old(old_file({c: 1.0 for c in COMBOS}))
         before = self.raw()
@@ -281,7 +304,7 @@ class ResultsFileTests(RunBase):
                 self.assertEqual(len(env.calls), 3 if resp[0] == 500 else 1)
 
     def test_09_nan_literal(self):
-        body = b'{"schema":"codex-four-task-results/1","rows":[],"x":NaN}'
+        body = b'{"points":[],"x":NaN}'
         line = json.dumps({"status": 200, "retry_after": None,
                            "body_b64": base64.b64encode(body).decode()})
         proc = subprocess.CompletedProcess([], 0, stdout=(line + "\n").encode(), stderr=b"")
@@ -302,44 +325,16 @@ class ResultsFileTests(RunBase):
         self.assertTrue(all(timeout <= 30 for _, _, timeout in env.calls))
 
 
-class TotalScoreTests(unittest.TestCase):
-    def total(self, **kw):
-        return collect.total_score(row("m", "low", **kw))
-
-    def test_formula(self):
-        self.assertEqual(self.total(combined=69, pompeii=100, pelican=99, candy=True),
-                         (True, 131.175, ""))
-        self.assertEqual(self.total(combined=86, pompeii=96, pelican=98, candy=True),
-                         (True, 139.35, ""))
-        self.assertEqual(self.total(combined=100, pompeii=100, pelican=100, candy=True), (True, 150, ""))
-        self.assertEqual(self.total(combined=0, pompeii=0, pelican=0, candy=False), (True, 0, ""))
-        self.assertEqual(self.total(combined=50, pompeii=40, pelican=60, candy=False), (True, 61.5, ""))
-
-    def test_pending_task_is_null(self):
-        for kw in ({"combined": None}, {"pompeii": None}, {"pelican": None}, {"candy": None}):
-            with self.subTest(**kw):
-                self.assertEqual(self.total(**kw), (True, None, ""))
-
-    def test_invalid_values(self):
-        for bad in (True, "50", -1, 100.01, float("nan"), float("inf"), [], {}):
-            with self.subTest(bad=bad):
-                self.assertFalse(self.total(combined=bad)[0])
-                self.assertFalse(self.total(pompeii=bad)[0])
-                self.assertFalse(self.total(pelican=bad)[0])
-        for bad in ("true", 1, 0, []):
-            with self.subTest(candy=bad):
-                self.assertEqual(self.total(candy=bad), (False, None, "糖果结果无效"))
-
-    def test_missing_fields(self):
-        for task, key in (("combined", "score"), ("pompeii", "score100"),
-                          ("pelican", "score"), ("candy", "correct")):
-            r = row("m", "low")
-            del r[task][key]
-            self.assertEqual(collect.total_score(r), (False, None, "缺少 %s.%s" % (task, key)))
-            r[task] = "x"
-            self.assertFalse(collect.total_score(r)[0])
-            del r[task]
-            self.assertFalse(collect.total_score(r)[0])
+    def test_total_score_preserves_precision_and_checks_bounds(self):
+        combo = ("m", "persistent")
+        for score in (0, 150, None, 132.35217391):
+            with self.subTest(score=score):
+                _, values = collect.parse_results(results([row(*combo, score=score)]))
+                self.assertEqual(values[combo], (True, score, ""))
+        for score in (True, "50", -1, 150.01, float("nan"), float("inf"), [], {}):
+            with self.subTest(score=score):
+                _, values = collect.parse_results(results([row(*combo, score=score)]))
+                self.assertEqual(values[combo], (False, None, "总分无效"))
 
 
 class OldFileTests(RunBase):
@@ -549,6 +544,18 @@ class SlowResponseTests(LoopbackBase):
 
 
 class ChildTests(LoopbackBase):
+    def test_homepage_extracts_only_the_five_task_json(self):
+        obj = results([row("gpt-6.3-astra", "persistent", score=138.93)])
+        markup = (b"<html><!--" + b"x" * collect.MAX_BODY
+                  + b"--><script type='application/json' id='other'>{}</script>"
+                  + b"<script id='codex-five-task-trend' type='application/json'>"
+                  + json.dumps(obj).encode() + b"</script></html>")
+        body = gzip.compress(markup)
+        self.serve(raw_response("HTTP/1.1 200 OK", [("Content-Encoding", "gzip"),
+                                                   ("Content-Length", len(body))], body))
+        self.assertEqual(collect.fetch_json("/", None, 10), (200, obj, None))
+        self.assertEqual(collect.fetch_json("/x", None, 10), (collect.STATUS_INVALID, None, None))
+
     def test_22_status_passthrough(self):
         self.serve(raw_response("HTTP/1.1 403 Forbidden", [("Content-Length", 0)]))
         self.assertEqual(self.child()["status"], 403)
@@ -669,7 +676,7 @@ class ChildTests(LoopbackBase):
 
 class StdoutTests(RunBase):
     def test_closed_stdout_pipe_keeps_exit_zero(self):
-        payload = results([row("m", "low", combined=70, pompeii=0, pelican=0, candy=False)])
+        payload = results([row("m", "low", score=42)])
         code = (
             "import sys, time\n"
             "sys.path.insert(0, %r)\n"
