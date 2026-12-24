@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-21T07:18:01Z",
+  "updated_at": "2026-12-24T03:34:54Z",
   "scores": [
     {
       "model": "gpt-6.3-astra",
@@ -9,7 +9,7 @@
     {
       "model": "gpt-6.3-astra",
       "effort": "ultra",
-      "score": 138.65217391
+      "score": 142.14
     },
     {
       "model": "gpt-6.3-astra",
@@ -24,249 +24,249 @@
     {
       "model": "gpt-6.3-astra",
       "effort": "high",
-      "score": 138.75
+      "score": 136.5
     },
     {
       "model": "gpt-6.3-astra",
       "effort": "medium",
-      "score": 136.05
+      "score": 135.99
     },
     {
       "model": "gpt-6.3-astra",
       "effort": "low",
-      "score": 134.3673913
+      "score": 134.6373913
     },
     {
       "model": "gpt-6.2-sol",
       "effort": "ultra",
-      "score": 137.76
-    },
-    {
-      "model": "gpt-6.2-sol",
-      "effort": "max",
-      "score": 133.71
-    },
-    {
-      "model": "gpt-6.2-sol",
-      "effort": "xhigh",
-      "score": 133.98
-    },
-    {
-      "model": "gpt-6.2-sol",
-      "effort": "high",
-      "score": 130.65
-    },
-    {
-      "model": "gpt-6.2-sol",
-      "effort": "medium",
-      "score": 129.48
-    },
-    {
-      "model": "gpt-6.2-sol",
-      "effort": "low",
-      "score": 118.11
-    },
-    {
-      "model": "gpt-6.2-astra",
-      "effort": "ultra",
-      "score": 135.6
-    },
-    {
-      "model": "gpt-6.2-astra",
-      "effort": "max",
-      "score": 143.16
-    },
-    {
-      "model": "gpt-6.2-astra",
-      "effort": "xhigh",
-      "score": 137.76
-    },
-    {
-      "model": "gpt-6.2-astra",
-      "effort": "high",
-      "score": 136.86
-    },
-    {
-      "model": "gpt-6.2-astra",
-      "effort": "medium",
-      "score": 129.57
-    },
-    {
-      "model": "gpt-6.2-astra",
-      "effort": "low",
-      "score": 127.23
-    },
-    {
-      "model": "gpt-6.1-terra",
-      "effort": "ultra",
-      "score": 109.455
-    },
-    {
-      "model": "gpt-6.1-terra",
-      "effort": "max",
-      "score": 138.15
-    },
-    {
-      "model": "gpt-6.1-terra",
-      "effort": "xhigh",
-      "score": 114.95842105
-    },
-    {
-      "model": "gpt-6.1-terra",
-      "effort": "high",
-      "score": 102.92842105
-    },
-    {
-      "model": "gpt-6.1-terra",
-      "effort": "medium",
-      "score": 102.88058824
-    },
-    {
-      "model": "gpt-6.1-terra",
-      "effort": "low",
-      "score": 96.44294118
-    },
-    {
-      "model": "gpt-6.1-sol",
-      "effort": "ultra",
-      "score": 126.15
-    },
-    {
-      "model": "gpt-6.1-sol",
-      "effort": "max",
-      "score": 67.02
-    },
-    {
-      "model": "gpt-6.1-sol",
-      "effort": "xhigh",
-      "score": 130.86
-    },
-    {
-      "model": "gpt-6.1-sol",
-      "effort": "high",
-      "score": 128.49
-    },
-    {
-      "model": "gpt-6.1-sol",
-      "effort": "medium",
-      "score": 127.23
-    },
-    {
-      "model": "gpt-6.1-sol",
-      "effort": "low",
-      "score": 116.97652174
-    },
-    {
-      "model": "gpt-6-astra",
-      "effort": "ultra",
-      "score": 135.06
-    },
-    {
-      "model": "gpt-6-astra",
-      "effort": "max",
       "score": 134.25
     },
     {
+      "model": "gpt-6.2-sol",
+      "effort": "max",
+      "score": 136.23
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "effort": "xhigh",
+      "score": 130.2573913
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "score": 54.6
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "effort": "medium",
+      "score": 132.0
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "score": 119.03727273
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "effort": "ultra",
+      "score": 136.41
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "effort": "max",
+      "score": 138.24
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "effort": "xhigh",
+      "score": 140.01
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "effort": "high",
+      "score": 134.79
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "effort": "medium",
+      "score": 128.58
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "effort": "low",
+      "score": 124.89
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "effort": "ultra",
+      "score": 112.695
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "effort": "max",
+      "score": 133.035
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "effort": "xhigh",
+      "score": 111.24315789
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "effort": "high",
+      "score": 111.135
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "effort": "medium",
+      "score": 98.69558824
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "effort": "low",
+      "score": 104.69294118
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "ultra",
+      "score": 130.41
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "max",
+      "score": 134.37
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "xhigh",
+      "score": 133.44
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "high",
+      "score": 131.31
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "medium",
+      "score": 126.24
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "low",
+      "score": 113.79652174
+    },
+    {
+      "model": "gpt-6-astra",
+      "effort": "ultra",
+      "score": 138.04038462
+    },
+    {
+      "model": "gpt-6-astra",
+      "effort": "max",
+      "score": 135.36
+    },
+    {
       "model": "gpt-6-astra",
       "effort": "xhigh",
-      "score": 131.91
+      "score": 133.11
     },
     {
       "model": "gpt-6-astra",
       "effort": "high",
-      "score": 128.7273913
+      "score": 131.3973913
     },
     {
       "model": "gpt-6-astra",
       "effort": "medium",
-      "score": 129.62538462
+      "score": 129.12
     },
     {
       "model": "gpt-6-astra",
       "effort": "low",
-      "score": 128.31
+      "score": 122.94
     },
     {
       "model": "gpt-6-sol",
       "effort": "ultra",
-      "score": 117.66
+      "score": 121.14
     },
     {
       "model": "gpt-6-sol",
       "effort": "max",
-      "score": 113.74173913
+      "score": 119.99454545
     },
     {
       "model": "gpt-6-sol",
       "effort": "xhigh",
-      "score": 113.07
+      "score": 124.78090909
     },
     {
       "model": "gpt-6-sol",
       "effort": "high",
-      "score": 119.87571429
+      "score": 111.58894737
     },
     {
       "model": "gpt-6-sol",
       "effort": "medium",
-      "score": 101.66571429
+      "score": 112.93714286
     },
     {
       "model": "gpt-6-sol",
       "effort": "low",
-      "score": 107.435
+      "score": 108.21
     },
     {
       "model": "gpt-6-luna",
       "effort": "max",
-      "score": 102.165
+      "score": 98.86
     },
     {
       "model": "gpt-6-luna",
       "effort": "xhigh",
-      "score": 89.1
+      "score": 96.35
     },
     {
       "model": "gpt-6-luna",
       "effort": "high",
-      "score": 82.68529412
+      "score": 80.57785714
     },
     {
       "model": "gpt-6-luna",
       "effort": "medium",
-      "score": 84.69
+      "score": 78.69
     },
     {
       "model": "gpt-6-luna",
       "effort": "low",
-      "score": 62.75921053
+      "score": 71.06785714
     },
     {
       "model": "gpt-5.6-luna",
       "effort": "max",
-      "score": 85.475
+      "score": 101.905
     },
     {
       "model": "gpt-5.6-luna",
       "effort": "xhigh",
-      "score": 93.015
+      "score": 83.79868421
     },
     {
       "model": "gpt-5.6-luna",
       "effort": "high",
-      "score": 84.975
+      "score": 57.86368421
     },
     {
       "model": "gpt-5.6-luna",
       "effort": "medium",
-      "score": 73.26
+      "score": 90.05
     },
     {
       "model": "gpt-5.6-luna",
       "effort": "low",
-      "score": 71.45921053
+      "score": 76.05394737
     }
   ],
   "protocol": "five-nailong-weighted-150-20261212",
-  "round_id": "codex-five-nailong-20261220"
+  "round_id": "codex-five-nailong-20261223"
 }
