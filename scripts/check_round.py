@@ -8,7 +8,7 @@ import re
 import sys
 
 UTC = datetime.timezone.utc
-EFFORTS = frozenset(("low", "medium", "high", "xhigh", "max", "ultra"))
+EFFORTS = frozenset(("low", "medium", "high", "xhigh", "max", "ultra", "persistent"))
 TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 
 

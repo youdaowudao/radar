@@ -2,7 +2,7 @@
 const API = "https://api.github.com/repos/youdaowudao/radar";
 const FIRST_CHECK = "57 0,6,12,18 * * *";
 const SECOND_CHECK = "17 1,7,13,19 * * *";
-const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
+const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
 const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 export function roundForEvent(controller) {

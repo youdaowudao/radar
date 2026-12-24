@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scripts"))
 import check_round
+import collect
 
 
 def instant(value):
@@ -94,6 +95,16 @@ class CompleteTests(unittest.TestCase):
             self.assertFalse(self.complete(obj))
         obj = data()
         obj["scores"] *= 2
+        self.assertFalse(self.complete(obj))
+
+    def test_every_collected_effort_is_complete(self):
+        self.assertIn("persistent", collect.EFFORTS)
+        for effort in collect.EFFORTS:
+            obj = data()
+            obj["scores"][0]["effort"] = effort
+            with self.subTest(effort=effort):
+                self.assertTrue(self.complete(obj))
+        obj["scores"][0]["effort"] = "unknown"
         self.assertFalse(self.complete(obj))
 
     def test_valid_null_score_is_complete(self):

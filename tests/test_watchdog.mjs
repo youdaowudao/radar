@@ -229,6 +229,19 @@ test("未来时间、无效日期、空分数数组及非法格子不算完整�
   assert.equal(isComplete(obj, START, NOW), true);
 });
 
+test("采集器支持的每个档位都算完整更新，含 persistent 时不补跑，未知档位不算", async () => {
+  const collector = readFileSync(new URL("../scripts/collect.py", import.meta.url), "utf8");
+  const efforts = [...collector.match(/^EFFORTS = \((.*)\)$/m)[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(efforts.includes("persistent"));
+  const obj = { ...data(), scores: efforts.map((effort) => ({ model: "gpt-6.3-astra", effort, score: 140.1 })) };
+  assert.equal(isComplete(obj, START, NOW), true);
+  const h = harness(obj);
+  assert.equal((await checkRound(event(), ENV, h.options)).action, "skip");
+  assert.equal(h.calls.length, 1);
+  obj.scores[0].effort = "unknown";
+  assert.equal(isComplete(obj, START, NOW), false);
+});
+
 test("公开 HTTP 访问不会触发采集", async () => {
   assert.equal((await worker.fetch()).status, 404);
 });
